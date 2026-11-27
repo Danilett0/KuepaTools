@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { isRouteAllowed, resolveSafeRoute } from '../src/utils/routeGuard.js';
-import { sanitizeTicketForStorage, sanitizeConversationForStorage } from '../src/utils/storageSanitizers.js';
+import { sanitizeTicketForStorage, sanitizeConversationForStorage, sanitizeAttachmentsForStorage } from '../src/utils/storageSanitizers.js';
 
 describe('routeGuard — Control de acceso de rutas admin', () => {
   test('permite rutas admin únicamente cuando userRole es "admin"', () => {
@@ -73,5 +73,17 @@ describe('storageSanitizers — Prevención de saturación de localStorage con B
 
     assert.equal(sanitizeTicketForStorage(null), null);
     assert.deepEqual(sanitizeConversationForStorage(null), []);
+  });
+
+  test('sanitizeAttachmentsForStorage limpia payloads pesados en arreglos de adjuntos pendientes', () => {
+    const pending = [
+      { id: 'p1', name: 'p1.png', sizeKb: 80, base64: 'ABC', dataUrl: 'data:image/png;base64,ABC' }
+    ];
+    const sanitized = sanitizeAttachmentsForStorage(pending);
+    assert.equal(sanitized.length, 1);
+    assert.equal(sanitized[0].id, 'p1');
+    assert.equal('base64' in sanitized[0], false);
+    assert.equal('dataUrl' in sanitized[0], false);
+    assert.deepEqual(sanitizeAttachmentsForStorage(null), []);
   });
 });

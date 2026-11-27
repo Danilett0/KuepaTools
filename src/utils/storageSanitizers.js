@@ -8,6 +8,18 @@ function stripAttachmentPayloads(attachments) {
 }
 
 /**
+ * Removes heavy Base64/dataUrl payloads from a standalone attachments list before persisting
+ * to localStorage.
+ *
+ * @param {Array} attachments
+ * @returns {Array}
+ */
+export function sanitizeAttachmentsForStorage(attachments) {
+  if (!Array.isArray(attachments)) return [];
+  return stripAttachmentPayloads(attachments);
+}
+
+/**
  * Removes heavy Base64/dataUrl payloads from ticket attachments before persisting
  * to localStorage to prevent QuotaExceededError while retaining attachment metadata.
  *

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Ticket, 
   Send, 
@@ -31,7 +31,6 @@ import {
   Pencil,
   X,
   ExternalLink,
-  Table,
   MessageSquare
 } from 'lucide-react';
 import { toast } from 'react-toastify';
@@ -39,11 +38,23 @@ import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { useAppStore } from '../../store/useAppStore';
 import { getGlobalSetting } from '../../services/settingsService';
 import { processJiraEscalation, compileDescription, compileDescriptionHtml, generateSlackSummaryWithAI } from '../../services/jiraEscalationService';
-import { exportTicketAsImage, exportTicketAsPdf, copyTextToClipboard } from '../../services/ticketExportService';
-import { sanitizeTicketForStorage, sanitizeConversationForStorage } from '../../utils/storageSanitizers';
+import { copyTextToClipboard } from '../../services/ticketExportService';
+import { sanitizeTicketForStorage, sanitizeConversationForStorage, sanitizeAttachmentsForStorage } from '../../utils/storageSanitizers';
+import { prepareConversationForMessageEdit } from '../../utils/chatEditHelpers';
+import {
+  saveAttachmentsToCache,
+  loadAttachmentsFromCache,
+  deleteAttachmentsFromCache,
+  clearAttachmentCache,
+  pruneExpiredAttachments,
+  collectMissingAttachmentIds,
+  hydrateAttachmentsList,
+  hydrateConversationAttachments,
+  hydrateTicketAttachments
+} from '../../services/attachmentCacheService';
 import { DEFAULT_AI_MODEL, AVAILABLE_AI_MODELS } from '../../services/aiService';
 import { isTableContent, sanitizeTableOrDump, convertMarkdownTablesToJira, parseMarkdownTable } from '../../services/tableSanitizerService';
-import { processImageFile, copyImageToClipboard, downloadImage, MAX_ATTACHMENTS_PER_TICKET } from '../../services/imageCompressionService';
+import { processImageFile, copyImageToClipboard, copyAllImagesToClipboard, downloadImage, MAX_ATTACHMENTS_PER_TICKET } from '../../services/imageCompressionService';
 
 // ── Jira UI Helper Components & Formatters (Estilo Idéntico a Jira Cloud) ──────
 
@@ -1094,18 +1105,54 @@ export default function JiraEscalationView() {
   const [currentTicket, setCurrentTicket] = useLocalStorage('jira_escalation_ticket', null, {
     serialize: sanitizeTicketForStorage
   });
-  const [pendingAttachments, setPendingAttachments] = useState([]);
+  const [pendingAttachments, setPendingAttachments] = useLocalStorage('jira_escalation_pending_attachments', [], {
+    serialize: sanitizeAttachmentsForStorage
+  });
+  const [editingMessageIndex, setEditingMessageIndex] = useState(null);
+  const [editingMessageText, setEditingMessageText] = useState('');
+  const [editingMessageAttachments, setEditingMessageAttachments] = useState([]);
   const [activeLightboxImage, setActiveLightboxImage] = useState(null);
-  const fileInputRef = useRef(null);
+  const editFileInputRef = useRef(null);
+  const pendingAttachmentsRef = useRef(pendingAttachments);
+  pendingAttachmentsRef.current = pendingAttachments;
+  const editingAttachmentsRef = useRef(editingMessageAttachments);
+  editingAttachmentsRef.current = editingMessageAttachments;
   const [lastMissingQuestions, setLastMissingQuestions] = useLocalStorage('jira_escalation_questions', []);
   const [copiedSection, setCopiedSection] = useState(null);
+  const copyResetTimerRef = useRef(null);
   const [editingSection, setEditingSection] = useState(null);
   const [editDraftValue, setEditDraftValue] = useState('');
   const [processingStage, setProcessingStage] = useState(0);
-  const [isExporting, setIsExporting] = useState(null); // null | 'image' | 'pdf'
+  const [isCopyingAllImages, setIsCopyingAllImages] = useState(false);
   const [isGeneratingSlackSummary, setIsGeneratingSlackSummary] = useState(false);
-  const ticketExportRef = useRef(null);
   const cachedSlackSummaryRef = useRef({ key: null, text: '' });
+
+  const markCopiedSection = (sectionKey, durationMs = 2000) => {
+    if (copyResetTimerRef.current) {
+      clearTimeout(copyResetTimerRef.current);
+    }
+    setCopiedSection(sectionKey);
+    copyResetTimerRef.current = setTimeout(() => {
+      setCopiedSection(null);
+      copyResetTimerRef.current = null;
+    }, durationMs);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current) {
+        clearTimeout(copyResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const validTicketAttachments = useMemo(
+    () =>
+      (currentTicket?.attachments || []).filter(
+        (att) => att?.dataUrl || (att?.base64 && att?.mimeType)
+      ),
+    [currentTicket?.attachments]
+  );
 
   // Cerrar modal de imagen con tecla Escape
   useEffect(() => {
@@ -1182,31 +1229,30 @@ export default function JiraEscalationView() {
     useAppStore.getState().setActiveComponent('buscar-id');
   };
 
-  const handleExportImage = async () => {
-    if (!currentTicket || !ticketExportRef.current || isExporting) return;
-    try {
-      setIsExporting('image');
-      await exportTicketAsImage(ticketExportRef.current, currentTicket.summary);
-      toast.success("Imagen PNG descargada con éxito.");
-    } catch (err) {
-      console.error("Error al exportar imagen:", err);
-      toast.error("Error al generar imagen del ticket.");
-    } finally {
-      setIsExporting(null);
-    }
-  };
+  const handleCopyAllImages = async () => {
+    if (validTicketAttachments.length === 0 || isCopyingAllImages) return;
 
-  const handleExportPdf = async () => {
-    if (!currentTicket || !ticketExportRef.current || isExporting) return;
     try {
-      setIsExporting('pdf');
-      await exportTicketAsPdf(ticketExportRef.current, currentTicket.summary);
-      toast.success("Documento PDF descargado con éxito.");
+      setIsCopyingAllImages(true);
+      if (validTicketAttachments.length === 1) {
+        const single = validTicketAttachments[0];
+        const src = single.dataUrl || `data:${single.mimeType};base64,${single.base64}`;
+        const ok = await copyImageToClipboard(src);
+        if (!ok) {
+          throw new Error("No se pudo copiar la captura al portapapeles.");
+        }
+        markCopiedSection('allImages');
+        toast.success("Captura copiada. Lista para pegar al final del ticket en Jira con Ctrl+V.");
+      } else {
+        await copyAllImagesToClipboard(validTicketAttachments);
+        markCopiedSection('allImages');
+        toast.success(`${validTicketAttachments.length} captura(s) unidas en 1 imagen. Pégala al final del ticket en Jira con Ctrl+V.`);
+      }
     } catch (err) {
-      console.error("Error al exportar PDF:", err);
-      toast.error("Error al generar PDF del ticket.");
+      console.error("Error al copiar todas las capturas:", err);
+      toast.error(err?.message || "No se pudieron copiar las capturas al portapapeles.");
     } finally {
-      setIsExporting(null);
+      setIsCopyingAllImages(false);
     }
   };
 
@@ -1235,9 +1281,8 @@ export default function JiraEscalationView() {
 
     const copied = await copyTextToClipboard(summaryText);
     if (copied) {
-      setCopiedSection('slack');
+      markCopiedSection('slack');
       toast.success("Resumen para Slack copiado al portapapeles.");
-      setTimeout(() => setCopiedSection(null), 2000);
     } else {
       toast.warn("Resumen generado. Haz clic en la ventana y presiona de nuevo para copiar al portapapeles.");
     }
@@ -1283,6 +1328,35 @@ export default function JiraEscalationView() {
     loadKey();
   }, [apiKey, setApiKey]);
 
+  // Rehidratar capturas temporales desde IndexedDB al recargar y depurar expiradas (TTL 24h)
+  useEffect(() => {
+    let cancelled = false;
+
+    const hydrateStoredAttachments = async () => {
+      await pruneExpiredAttachments();
+      const missingIds = collectMissingAttachmentIds({
+        conversation,
+        ticket: currentTicket,
+        pendingAttachments
+      });
+      if (missingIds.length === 0 || cancelled) return;
+
+      const cacheMap = await loadAttachmentsFromCache(missingIds);
+      if (cancelled || cacheMap.size === 0) return;
+
+      setConversation((prev) => hydrateConversationAttachments(prev, cacheMap));
+      setCurrentTicket((prev) => hydrateTicketAttachments(prev, cacheMap));
+      setPendingAttachments((prev) => hydrateAttachmentsList(prev, cacheMap));
+    };
+
+    hydrateStoredAttachments();
+    return () => {
+      cancelled = true;
+    };
+    // Ejecutar únicamente al montar para rehidratar la sesión persistida tras recarga
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Auto-resize del textarea
   useEffect(() => {
     if (inputRef.current) {
@@ -1293,45 +1367,127 @@ export default function JiraEscalationView() {
     }
   }, [inputValue]);
 
-  const handleAddImageFile = async (file) => {
+  const addImageFileWithSetter = async (file, setAttachmentsFn, attachmentsRef) => {
+    if (attachmentsRef.current.length >= MAX_ATTACHMENTS_PER_TICKET) {
+      toast.warning(`Máximo ${MAX_ATTACHMENTS_PER_TICKET} capturas por mensaje.`);
+      return;
+    }
+
     try {
       const processed = await processImageFile(file);
-      setPendingAttachments(prev => {
-        if (prev.length >= MAX_ATTACHMENTS_PER_TICKET) {
-          toast.warning(`Máximo ${MAX_ATTACHMENTS_PER_TICKET} capturas por ticket.`);
-          return prev;
-        }
-        let finalName = processed.name;
-        let counter = 1;
-        while (prev.some(p => p.name === finalName)) {
-          const dotIdx = processed.name.lastIndexOf('.');
-          const base = dotIdx !== -1 ? processed.name.substring(0, dotIdx) : processed.name;
-          const ext = dotIdx !== -1 ? processed.name.substring(dotIdx) : '.png';
-          finalName = `${base}_${++counter}${ext}`;
-        }
-        return [...prev, { ...processed, name: finalName }];
-      });
-      toast.success(`📸 Captura "${processed.name}" adjuntada (${processed.sizeKb} KB).`);
+      const currentList = attachmentsRef.current;
+      if (currentList.length >= MAX_ATTACHMENTS_PER_TICKET) {
+        toast.warning(`Máximo ${MAX_ATTACHMENTS_PER_TICKET} capturas por mensaje.`);
+        return;
+      }
+
+      let finalName = processed.name;
+      let counter = 1;
+      while (currentList.some((p) => p.name === finalName)) {
+        const dotIdx = processed.name.lastIndexOf('.');
+        const base = dotIdx !== -1 ? processed.name.substring(0, dotIdx) : processed.name;
+        const ext = dotIdx !== -1 ? processed.name.substring(dotIdx) : '.png';
+        finalName = `${base}_${++counter}${ext}`;
+      }
+
+      const newAttachment = { ...processed, name: finalName };
+      const nextList = [...currentList, newAttachment];
+      attachmentsRef.current = nextList;
+      setAttachmentsFn(nextList);
+
+      // Persistir temporalmente en IndexedDB para sobrevivir recargas de página
+      saveAttachmentsToCache([newAttachment]);
+      toast.success(`📸 Captura "${finalName}" adjuntada (${processed.sizeKb} KB).`);
     } catch (err) {
       console.error("Error al procesar captura:", err);
       toast.error(err.message || "No se pudo procesar la captura de imagen.");
     }
   };
 
-  const handleFileSelect = async (e) => {
+  const handleAddImageFile = (file) => addImageFileWithSetter(file, setPendingAttachments, pendingAttachmentsRef);
+
+  const handleImageFilesFromInput = async (e, setAttachmentsFn, attachmentsRef, inputElRef) => {
     const files = Array.from(e.target.files || []);
     for (const file of files) {
       if (file.type.startsWith('image/')) {
-        await handleAddImageFile(file);
+        await addImageFileWithSetter(file, setAttachmentsFn, attachmentsRef);
       }
     }
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
+    if (inputElRef.current) {
+      inputElRef.current.value = '';
     }
   };
 
+  const handleEditFileSelect = (e) => handleImageFilesFromInput(e, setEditingMessageAttachments, editingAttachmentsRef, editFileInputRef);
+
+  const isAttachmentIdReferencedElsewhere = (attId, convList, ticketObj, pendingList) => {
+    if (!attId) return false;
+    const inConv = Array.isArray(convList) && convList.some((m) => Array.isArray(m?.attachments) && m.attachments.some((a) => a?.id === attId));
+    const inTicket = Array.isArray(ticketObj?.attachments) && ticketObj.attachments.some((a) => a?.id === attId);
+    const inPending = Array.isArray(pendingList) && pendingList.some((a) => a?.id === attId);
+    return inConv || inTicket || inPending;
+  };
+
   const handleRemovePendingAttachment = (attId) => {
-    setPendingAttachments(prev => prev.filter(a => a.id !== attId));
+    const nextPending = pendingAttachmentsRef.current.filter((a) => a.id !== attId);
+    pendingAttachmentsRef.current = nextPending;
+    setPendingAttachments(nextPending);
+    if (!isAttachmentIdReferencedElsewhere(attId, conversation, currentTicket, nextPending)) {
+      deleteAttachmentsFromCache([attId]);
+    }
+  };
+
+  const executeEscalationTurn = async (nextConversation, { baseTicket = currentTicket, attachmentsForTurn = [], wasUpdate = false } = {}) => {
+    setIsProcessing(true);
+    setLastMissingQuestions([]);
+
+    try {
+      const cleanKey = apiKey.replace(/['"]/g, '').trim();
+      const result = await processJiraEscalation(nextConversation, cleanKey, { 
+        model: aiModel,
+        currentTicket: baseTicket,
+        attachments: attachmentsForTurn
+      });
+
+      if (result.status === 'INCOMPLETE') {
+        if (!baseTicket) {
+          setCurrentTicket(null);
+        }
+        setConversation([
+          ...nextConversation,
+          { 
+            role: 'ai', 
+            text: result.friendlyMessage || "Faltan algunos datos clave para estructurar el reporte de Jira.",
+            questions: result.questions || [],
+            draftSummary: result.draftSummary
+          }
+        ]);
+        setLastMissingQuestions(result.questions || []);
+      } else if (result.status === 'COMPLETE' && result.ticket) {
+        setCurrentTicket(result.ticket);
+        setConversation([
+          ...nextConversation,
+          { 
+            role: 'ai', 
+            text: result.friendlyMessage || (wasUpdate 
+              ? "¡Ticket actualizado con tus apuntes y capturas!" 
+              : "¡Ticket de Jira generado exitosamente! Se analizaron e incorporaron las capturas adjuntas."),
+            isComplete: true
+          }
+        ]);
+        toast.success(wasUpdate ? "Ticket actualizado con tus apuntes." : "Ticket de Jira estructurado con éxito.");
+      }
+    } catch (error) {
+      console.error("Error al procesar escalamiento:", error);
+      toast.error(error.message || "Error al procesar con el asistente.");
+      setConversation([
+        ...nextConversation,
+        { role: 'ai', text: `⚠️ Error: ${error.message || "No se pudo conectar con el modelo de IA."}` }
+      ]);
+    } finally {
+      setIsProcessing(false);
+      setTimeout(() => inputRef.current?.focus(), 100);
+    }
   };
 
   const handleSend = async (textToSend = null) => {
@@ -1355,55 +1511,101 @@ export default function JiraEscalationView() {
     ];
     setConversation(updatedConversation);
     setInputValue('');
+    pendingAttachmentsRef.current = [];
     setPendingAttachments([]);
-    setIsProcessing(true);
-    setLastMissingQuestions([]);
 
-    try {
-      const cleanKey = apiKey.replace(/['"]/g, '').trim();
-      const wasUpdate = currentTicket !== null;
-      const result = await processJiraEscalation(updatedConversation, cleanKey, { 
-        model: aiModel,
-        currentTicket: currentTicket,
-        attachments: currentPending
-      });
+    await executeEscalationTurn(updatedConversation, {
+      baseTicket: currentTicket,
+      attachmentsForTurn: currentPending,
+      wasUpdate: currentTicket !== null
+    });
+  };
 
-      if (result.status === 'INCOMPLETE') {
-        setConversation([
-          ...updatedConversation,
-          { 
-            role: 'ai', 
-            text: result.friendlyMessage || "Faltan algunos datos clave para estructurar el reporte de Jira.",
-            questions: result.questions || [],
-            draftSummary: result.draftSummary
-          }
-        ]);
-        setLastMissingQuestions(result.questions || []);
-      } else if (result.status === 'COMPLETE' && result.ticket) {
-        setCurrentTicket(result.ticket);
-        setConversation([
-          ...updatedConversation,
-          { 
-            role: 'ai', 
-            text: result.friendlyMessage || (wasUpdate 
-              ? "¡Ticket actualizado con tus apuntes y capturas!" 
-              : "¡Ticket de Jira generado exitosamente! Se analizaron e incorporaron las capturas adjuntas."),
-            isComplete: true
-          }
-        ]);
-        toast.success(wasUpdate ? "Ticket actualizado con tus apuntes." : "Ticket de Jira estructurado con éxito.");
+  const handleStartMessageEdit = (index) => {
+    if (isProcessing) return;
+    const targetMsg = conversation[index];
+    if (!targetMsg || targetMsg.role !== 'user') return;
+    const initialAtts = Array.isArray(targetMsg.attachments) ? [...targetMsg.attachments] : [];
+    editingAttachmentsRef.current = initialAtts;
+    setEditingMessageIndex(index);
+    setEditingMessageText(targetMsg.text || '');
+    setEditingMessageAttachments(initialAtts);
+  };
+
+  const handleCancelMessageEdit = () => {
+    setEditingMessageIndex(null);
+    setEditingMessageText('');
+    editingAttachmentsRef.current = [];
+    setEditingMessageAttachments([]);
+    if (editFileInputRef.current) editFileInputRef.current.value = '';
+  };
+
+  const handleRemoveEditingAttachment = (attId, attIdx) => {
+    const nextList = editingAttachmentsRef.current.filter((att, idx) =>
+      att?.id && attId ? att.id !== attId : idx !== attIdx
+    );
+    editingAttachmentsRef.current = nextList;
+    setEditingMessageAttachments(nextList);
+  };
+
+  const handleEditPaste = async (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageItems = Array.from(items).filter(item => item.kind === 'file' && item.type.startsWith('image/'));
+    if (imageItems.length > 0) {
+      e.preventDefault();
+      for (const item of imageItems) {
+        const file = item.getAsFile();
+        if (file) {
+          await addImageFileWithSetter(file, setEditingMessageAttachments, editingAttachmentsRef);
+        }
       }
-    } catch (error) {
-      console.error("Error al procesar escalamiento:", error);
-      toast.error(error.message || "Error al procesar con el asistente.");
-      setConversation([
-        ...updatedConversation,
-        { role: 'ai', text: `⚠️ Error: ${error.message || "No se pudo conectar con el modelo de IA."}` }
-      ]);
-    } finally {
-      setIsProcessing(false);
-      setTimeout(() => inputRef.current?.focus(), 100);
     }
+  };
+
+  const handleSaveMessageEdit = async () => {
+    if (editingMessageIndex === null || isProcessing) return;
+    if (!apiKey) {
+      toast.error("Configura tu API Key de Gemini en el chat principal o settings.");
+      return;
+    }
+
+    let prepared;
+    try {
+      prepared = prepareConversationForMessageEdit(conversation, editingMessageIndex, {
+        text: editingMessageText,
+        attachments: editingMessageAttachments,
+        currentTicket
+      });
+    } catch (err) {
+      toast.warning(err?.message || "No se pudo guardar la edición del mensaje.");
+      return;
+    }
+
+    const { updatedConversation, baseTicket, attachmentsToSend, wasUpdate } = prepared;
+    const discardedIds = [];
+    for (let i = editingMessageIndex; i < conversation.length; i += 1) {
+      const msgAtts = conversation[i]?.attachments;
+      if (!Array.isArray(msgAtts)) continue;
+      for (const att of msgAtts) {
+        if (att?.id && !isAttachmentIdReferencedElsewhere(att.id, updatedConversation, baseTicket, pendingAttachments)) {
+          discardedIds.push(att.id);
+        }
+      }
+    }
+    if (discardedIds.length > 0) {
+      deleteAttachmentsFromCache(discardedIds);
+    }
+
+    handleCancelMessageEdit();
+    setCurrentTicket(baseTicket);
+    setConversation(updatedConversation);
+
+    await executeEscalationTurn(updatedConversation, {
+      baseTicket,
+      attachmentsForTurn: attachmentsToSend,
+      wasUpdate
+    });
   };
 
   const handleKeyDown = (e) => {
@@ -1452,31 +1654,20 @@ export default function JiraEscalationView() {
     }
   };
 
-  const handleSanitizeInputTable = () => {
-    if (!inputValue.trim()) {
-      toast.info("Pega primero la tabla o datos en la caja para formatearlos.");
-      return;
-    }
-    if (isTableContent(inputValue)) {
-      const formatted = sanitizeTableOrDump(inputValue);
-      setInputValue(formatted);
-      toast.success("Tabla formateada correctamente a Markdown.");
-    } else {
-      toast.info("No se detectaron columnas tabuladas o filas en el texto actual.");
-    }
-  };
-
   const handleReset = () => {
     setConversation([]);
     setCurrentTicket(null);
     setPendingAttachments([]);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    pendingAttachmentsRef.current = [];
+    handleCancelMessageEdit();
+    clearAttachmentCache();
     setActiveLightboxImage(null);
     setLastMissingQuestions([]);
     setInputValue('');
     try {
       localStorage.removeItem('jira_escalation_conversation');
       localStorage.removeItem('jira_escalation_ticket');
+      localStorage.removeItem('jira_escalation_pending_attachments');
       localStorage.removeItem('jira_escalation_questions');
       localStorage.removeItem('jira_escalation_input');
     } catch {
@@ -1492,14 +1683,14 @@ export default function JiraEscalationView() {
       const hasAttachments = currentTicket?.attachments?.length > 0;
 
       // Si se copia el ticket completo y existen capturas adjuntas,
-      // generamos un portapapeles enriquecido dual (HTML + Texto Plano).
-      // Al hacer Ctrl+V en Jira Cloud, el editor visual Atlassian incrusta
-      // automáticamente la descripción formateada y todas las imágenes juntas.
+      // generamos HTML enriquecido limpio sin <img> Base64 rotas para Jira Cloud
+      // dejando listo el encabezado de Evidencias para pegar debajo el collage con Ctrl+V.
       if (sectionKey === 'full' && hasAttachments && window.ClipboardItem && navigator.clipboard?.write) {
         try {
           const htmlContent = compileDescriptionHtml(
             currentTicket.sections || currentTicket.description,
-            currentTicket.attachments
+            currentTicket.attachments,
+            { includeEmbeddedImages: false }
           );
           const plainBlob = new Blob([text], { type: 'text/plain' });
           const htmlBlob = new Blob([htmlContent], { type: 'text/html' });
@@ -1511,9 +1702,8 @@ export default function JiraEscalationView() {
             })
           ]);
 
-          setCopiedSection(sectionKey);
-          toast.success("¡Ticket y capturas copiados! Al presionar Ctrl+V en Jira se pegarán el texto y todas las imágenes juntas.");
-          setTimeout(() => setCopiedSection(null), 2000);
+          markCopiedSection(sectionKey, 2500);
+          toast.success("¡Ticket copiado limpio! Ahora pulsa el botón de captura(s) al lado y presiona Ctrl+V debajo de Evidencias.");
           return;
         } catch (clipboardHtmlErr) {
           console.warn("Fallo al escribir HTML en portapapeles, usando fallback de texto:", clipboardHtmlErr);
@@ -1522,13 +1712,12 @@ export default function JiraEscalationView() {
 
       const copied = await copyTextToClipboard(text);
       if (copied) {
-        setCopiedSection(sectionKey);
+        markCopiedSection(sectionKey);
         if (sectionKey === 'full' && hasAttachments) {
-          toast.info("Texto del ticket copiado. Usa el botón 'Copiar' de cada imagen si tu navegador no soporta pegado conjunto.");
+          toast.info("Texto del ticket copiado. Usa el botón de captura(s) para pegarlas en Jira.");
         } else {
           toast.success("Copiado al portapapeles");
         }
-        setTimeout(() => setCopiedSection(null), 2000);
       } else {
         toast.error("Error al copiar al portapapeles");
       }
@@ -1712,20 +1901,8 @@ export default function JiraEscalationView() {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: 'var(--on-surface)' }}>
-                Escalamiento Jira (Nivel 2 / Ingeniería)
+                Escalamiento Jira
               </h2>
-              <span style={{
-                background: 'rgba(18, 163, 131, 0.15)',
-                border: '1px solid rgba(18, 163, 131, 0.3)',
-                color: 'var(--primary)',
-                fontSize: '10px',
-                fontWeight: 700,
-                padding: '2px 8px',
-                borderRadius: '12px',
-                textTransform: 'uppercase'
-              }}>
-                Admin Tool
-              </span>
             </div>
             <p style={{ margin: '2px 0 0', fontSize: '12px', color: 'var(--on-surface-variant)' }}>
               Genera tickets de soporte N3 con resolución de BD, propuesta de Data Patch y Criterios de Aceptación (DoD).
@@ -2171,6 +2348,7 @@ export default function JiraEscalationView() {
             ) : (
               conversation.map((msg, index) => {
                 const isUser = msg.role === 'user';
+                const isEditingMsg = isUser && editingMessageIndex === index;
                 return (
                   <div
                     key={index}
@@ -2210,72 +2388,290 @@ export default function JiraEscalationView() {
                       <span style={{ fontSize: '11px', color: isUser ? '#34d399' : '#38bdf8', fontWeight: 700 }}>
                         {isUser ? 'Admin (Tú)' : 'Asistente Jira · Lead N3'}
                       </span>
+                      {isUser && !isEditingMsg && (
+                        <button
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => handleStartMessageEdit(index)}
+                          style={{
+                            background: 'rgba(255, 255, 255, 0.04)',
+                            border: '1px solid rgba(255, 255, 255, 0.12)',
+                            borderRadius: '5px',
+                            padding: '2px 7px',
+                            color: '#94a3b8',
+                            fontSize: '10px',
+                            fontWeight: 600,
+                            cursor: isProcessing ? 'not-allowed' : 'pointer',
+                            opacity: isProcessing ? 0.45 : 1,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            transition: 'all 0.15s'
+                          }}
+                          onMouseEnter={(e) => {
+                            if (!isProcessing) {
+                              e.currentTarget.style.color = '#38bdf8';
+                              e.currentTarget.style.borderColor = 'rgba(56, 189, 248, 0.45)';
+                              e.currentTarget.style.background = 'rgba(56, 189, 248, 0.1)';
+                            }
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.color = '#94a3b8';
+                            e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+                            e.currentTarget.style.background = 'rgba(255, 255, 255, 0.04)';
+                          }}
+                          title="Editar texto o imágenes de este mensaje y regenerar"
+                        >
+                          <Pencil size={10} /> Editar
+                        </button>
+                      )}
                     </div>
 
                     {/* Bubble Body */}
                     <div style={{
-                      maxWidth: '92%',
+                      maxWidth: isEditingMsg ? '100%' : '92%',
+                      width: isEditingMsg ? '100%' : 'auto',
+                      boxSizing: 'border-box',
                       padding: '12px 16px',
                       borderRadius: isUser ? '14px 4px 14px 14px' : '4px 14px 14px 14px',
                       background: isUser 
                         ? 'linear-gradient(135deg, rgba(18, 163, 131, 0.16) 0%, rgba(10, 30, 24, 0.8) 100%)' 
                         : 'linear-gradient(135deg, rgba(22, 27, 34, 0.9) 0%, rgba(15, 23, 42, 0.85) 100%)',
-                      border: isUser ? '1px solid rgba(18, 163, 131, 0.45)' : '1px solid rgba(56, 189, 248, 0.3)',
+                      border: isEditingMsg
+                        ? '1px solid rgba(56, 189, 248, 0.6)'
+                        : isUser
+                          ? '1px solid rgba(18, 163, 131, 0.45)'
+                          : '1px solid rgba(56, 189, 248, 0.3)',
                       color: 'var(--on-surface)',
                       fontSize: '13px',
                       lineHeight: 1.5,
-                      whiteSpace: 'pre-wrap',
+                      whiteSpace: isEditingMsg ? 'normal' : 'pre-wrap',
                       boxShadow: isUser ? '0 4px 16px rgba(0,0,0,0.3)' : '0 4px 20px rgba(0,0,0,0.4)',
                       fontFamily: isUser ? "'Nunito', sans-serif" : "'Space Grotesk', sans-serif"
                     }}>
-                      {msg.text}
+                      {isEditingMsg ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          <textarea
+                            value={editingMessageText}
+                            onChange={(e) => setEditingMessageText(e.target.value)}
+                            onPaste={handleEditPaste}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') handleCancelMessageEdit();
+                              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                                e.preventDefault();
+                                handleSaveMessageEdit();
+                              }
+                            }}
+                            rows={4}
+                            autoFocus
+                            placeholder="Edita el texto del mensaje o pega capturas con Ctrl+V..."
+                            style={{
+                              width: '100%',
+                              boxSizing: 'border-box',
+                              background: 'rgba(9, 14, 24, 0.85)',
+                              border: '1px solid rgba(56, 189, 248, 0.35)',
+                              borderRadius: '8px',
+                              padding: '9px 11px',
+                              color: '#ffffff',
+                              fontSize: '12.5px',
+                              lineHeight: 1.5,
+                              resize: 'vertical',
+                              outline: 'none',
+                              fontFamily: "'Nunito', sans-serif"
+                            }}
+                          />
 
-                      {/* Miniaturas de capturas adjuntas enviadas en este mensaje */}
-                      {msg.attachments && msg.attachments.length > 0 && (
-                        <div style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          flexWrap: 'wrap',
-                          marginTop: '8px',
-                          paddingTop: '8px',
-                          borderTop: '1px solid rgba(255, 255, 255, 0.08)'
-                        }}>
-                          {msg.attachments.map((att, attI) => (
-                            <div
-                              key={att.id || attI}
-                              onClick={() => setActiveLightboxImage(att)}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                background: 'rgba(0, 0, 0, 0.35)',
-                                border: '1px solid rgba(56, 189, 248, 0.25)',
-                                borderRadius: '5px',
-                                padding: '2px 6px',
-                                cursor: 'pointer',
-                                transition: 'all 0.15s'
-                              }}
-                              onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#38bdf8'; }}
-                              onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'rgba(56, 189, 248, 0.25)'; }}
-                              title="Clic para ampliar captura"
-                            >
-                              {att.dataUrl && (
-                                <img
-                                  src={att.dataUrl}
-                                  alt={att.name}
-                                  style={{ width: '20px', height: '20px', objectFit: 'cover', borderRadius: '3px' }}
-                                />
-                              )}
-                              <span style={{ fontSize: '10.5px', color: '#38bdf8', fontWeight: 600, maxWidth: '110px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {att.name}
-                              </span>
-                              {att.sizeKb && (
-                                <span style={{ fontSize: '9px', color: '#94a3b8' }}>({att.sizeKb}KB)</span>
-                              )}
+                          {/* Imágenes adjuntas editables */}
+                          {editingMessageAttachments.length > 0 && (
+                            <div style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              flexWrap: 'wrap',
+                              padding: '6px 8px',
+                              background: 'rgba(0, 0, 0, 0.28)',
+                              borderRadius: '7px',
+                              border: '1px solid rgba(56, 189, 248, 0.2)'
+                            }}>
+                              {editingMessageAttachments.map((att, attI) => (
+                                <div
+                                  key={att.id || attI}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    background: 'rgba(15, 23, 42, 0.9)',
+                                    border: '1px solid rgba(56, 189, 248, 0.28)',
+                                    borderRadius: '5px',
+                                    padding: '3px 7px'
+                                  }}
+                                >
+                                  {att.dataUrl ? (
+                                    <img
+                                      src={att.dataUrl}
+                                      alt={att.name}
+                                      onClick={() => setActiveLightboxImage(att)}
+                                      style={{ width: '20px', height: '20px', objectFit: 'cover', borderRadius: '3px', cursor: 'pointer' }}
+                                      title="Clic para ampliar captura"
+                                    />
+                                  ) : (
+                                    <ImageIcon size={14} color="#64748b" />
+                                  )}
+                                  <span style={{ fontSize: '10.5px', color: '#e2e8f0', fontWeight: 600, maxWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {att.name}
+                                  </span>
+                                  {att.sizeKb && (
+                                    <span style={{ fontSize: '9px', color: '#94a3b8' }}>({att.sizeKb}KB)</span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveEditingAttachment(att.id, attI)}
+                                    style={{
+                                      background: 'transparent',
+                                      border: 'none',
+                                      color: '#f87171',
+                                      cursor: 'pointer',
+                                      padding: '1px',
+                                      display: 'flex',
+                                      alignItems: 'center'
+                                    }}
+                                    title="Quitar esta imagen del mensaje"
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                </div>
+                              ))}
                             </div>
-                          ))}
+                          )}
+
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <input
+                                ref={editFileInputRef}
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                onChange={handleEditFileSelect}
+                                style={{ display: 'none' }}
+                              />
+                              <button
+                                type="button"
+                                disabled={editingMessageAttachments.length >= MAX_ATTACHMENTS_PER_TICKET}
+                                onClick={() => editFileInputRef.current?.click()}
+                                style={{
+                                  background: 'rgba(56, 189, 248, 0.1)',
+                                  border: '1px solid rgba(56, 189, 248, 0.3)',
+                                  borderRadius: '6px',
+                                  padding: '4px 9px',
+                                  color: '#38bdf8',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  cursor: editingMessageAttachments.length >= MAX_ATTACHMENTS_PER_TICKET ? 'not-allowed' : 'pointer',
+                                  opacity: editingMessageAttachments.length >= MAX_ATTACHMENTS_PER_TICKET ? 0.45 : 1,
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px'
+                                }}
+                                title="Agregar capturas de pantalla a este mensaje (o pega con Ctrl+V)"
+                              >
+                                <ImageIcon size={12} /> + Captura ({editingMessageAttachments.length}/{MAX_ATTACHMENTS_PER_TICKET})
+                              </button>
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              <button
+                                type="button"
+                                onClick={handleCancelMessageEdit}
+                                style={{
+                                  background: 'rgba(255, 255, 255, 0.06)',
+                                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                                  borderRadius: '6px',
+                                  padding: '5px 10px',
+                                  color: '#cbd5e1',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isProcessing || (!editingMessageText.trim() && editingMessageAttachments.length === 0)}
+                                onClick={handleSaveMessageEdit}
+                                style={{
+                                  background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                                  border: 'none',
+                                  borderRadius: '6px',
+                                  padding: '5px 12px',
+                                  color: '#022c22',
+                                  fontSize: '11px',
+                                  fontWeight: 800,
+                                  cursor: (isProcessing || (!editingMessageText.trim() && editingMessageAttachments.length === 0)) ? 'not-allowed' : 'pointer',
+                                  opacity: (isProcessing || (!editingMessageText.trim() && editingMessageAttachments.length === 0)) ? 0.5 : 1,
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px'
+                                }}
+                                title="Guardar cambios y regenerar ticket desde este mensaje (Ctrl+Enter)"
+                              >
+                                <Check size={12} strokeWidth={2.5} /> Guardar y regenerar
+                              </button>
+                            </div>
+                          </div>
                         </div>
+                      ) : (
+                        <>
+                          {msg.text}
+
+                          {/* Miniaturas de capturas adjuntas enviadas en este mensaje */}
+                          {msg.attachments && msg.attachments.length > 0 && (
+                            <div style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              flexWrap: 'wrap',
+                              marginTop: '8px',
+                              paddingTop: '8px',
+                              borderTop: '1px solid rgba(255, 255, 255, 0.08)'
+                            }}>
+                              {msg.attachments.map((att, attI) => (
+                                <div
+                                  key={att.id || attI}
+                                  onClick={() => att.dataUrl && setActiveLightboxImage(att)}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    background: 'rgba(0, 0, 0, 0.35)',
+                                    border: '1px solid rgba(56, 189, 248, 0.25)',
+                                    borderRadius: '5px',
+                                    padding: '2px 6px',
+                                    cursor: att.dataUrl ? 'pointer' : 'default',
+                                    transition: 'all 0.15s'
+                                  }}
+                                  onMouseEnter={(e) => { if (att.dataUrl) e.currentTarget.style.borderColor = '#38bdf8'; }}
+                                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'rgba(56, 189, 248, 0.25)'; }}
+                                  title={att.dataUrl ? "Clic para ampliar captura" : "Solo metadatos tras recargar (usa Editar para quitar o reemplazar)"}
+                                >
+                                  {att.dataUrl && (
+                                    <img
+                                      src={att.dataUrl}
+                                      alt={att.name}
+                                      style={{ width: '20px', height: '20px', objectFit: 'cover', borderRadius: '3px' }}
+                                    />
+                                  )}
+                                  <span style={{ fontSize: '10.5px', color: '#38bdf8', fontWeight: 600, maxWidth: '110px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {att.name}
+                                  </span>
+                                  {att.sizeKb && (
+                                    <span style={{ fontSize: '9px', color: '#94a3b8' }}>({att.sizeKb}KB)</span>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </>
                       )}
                       {msg.questions && msg.questions.length > 0 && (
                         <div style={{
@@ -2358,56 +2754,6 @@ export default function JiraEscalationView() {
             flexDirection: 'column',
             gap: '8px'
           }}>
-            {/* Active Ticket Modification Mode Banner */}
-            {currentTicket && (
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                padding: '6px 12px',
-                background: 'linear-gradient(90deg, rgba(56, 189, 248, 0.08) 0%, rgba(18, 163, 131, 0.08) 100%)',
-                border: '1px solid rgba(56, 189, 248, 0.25)',
-                borderRadius: '8px',
-                fontSize: '11px',
-                color: '#38bdf8',
-                gap: '8px'
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Sparkles size={13} color="#38bdf8" />
-                  <span><strong>Modo Edición:</strong> Tus mensajes refinarán y actualizarán este ticket.</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    padding: '2px 6px',
-                    borderRadius: '4px',
-                    fontSize: '10.5px',
-                    color: '#8c9bab',
-                    cursor: 'pointer',
-                    flexShrink: 0,
-                    transition: 'all 0.2s',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px'
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.color = '#ff5263';
-                    e.currentTarget.style.background = 'rgba(255, 82, 99, 0.12)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.color = '#8c9bab';
-                    e.currentTarget.style.background = 'none';
-                  }}
-                  title="Limpiar caso e iniciar uno nuevo"
-                >
-                  ¿Otro caso? <strong style={{ textDecoration: 'underline', color: 'inherit' }}>Nuevo Caso 🔄</strong>
-                </button>
-              </div>
-            )}
-
             {/* Unified Capsule Container */}
             <div
               className={`jira-input-capsule ${currentTicket ? 'editing' : ''}`}
@@ -2521,148 +2867,8 @@ export default function JiraEscalationView() {
                 }}
               />
 
-              {/* Capsule Inner Toolbar (Helper Chips on Left + Integrated Send/Update Button on Right) */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInputValue(prev => prev ? `${prev}\nObjectId: ` : 'ObjectId: ');
-                      inputRef.current?.focus();
-                    }}
-                    style={{
-                      background: 'rgba(56, 189, 248, 0.08)',
-                      border: '1px solid rgba(56, 189, 248, 0.22)',
-                      borderRadius: '6px',
-                      padding: '2px 8px',
-                      fontSize: '10.5px',
-                      fontWeight: 600,
-                      color: '#38bdf8',
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      transition: 'all 0.2s'
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(56, 189, 248, 0.18)'; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(56, 189, 248, 0.08)'; }}
-                    title="Insertar campo ObjectId de MongoDB"
-                  >
-                    <Code2 size={11} /> + ObjectId
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInputValue(prev => prev ? `${prev}\nCédula: ` : 'Cédula: ');
-                      inputRef.current?.focus();
-                    }}
-                    style={{
-                      background: 'rgba(18, 163, 131, 0.08)',
-                      border: '1px solid rgba(18, 163, 131, 0.22)',
-                      borderRadius: '6px',
-                      padding: '2px 8px',
-                      fontSize: '10.5px',
-                      fontWeight: 600,
-                      color: '#34d399',
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      transition: 'all 0.2s'
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(18, 163, 131, 0.18)'; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(18, 163, 131, 0.08)'; }}
-                    title="Insertar campo Cédula"
-                  >
-                    <User size={11} /> + Cédula
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInputValue(prev => prev ? `${prev}\nError devuelto: ` : 'Error devuelto: ');
-                      inputRef.current?.focus();
-                    }}
-                    style={{
-                      background: 'rgba(245, 158, 11, 0.08)',
-                      border: '1px solid rgba(245, 158, 11, 0.22)',
-                      borderRadius: '6px',
-                      padding: '2px 8px',
-                      fontSize: '10.5px',
-                      fontWeight: 600,
-                      color: '#facc15',
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      transition: 'all 0.2s'
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(245, 158, 11, 0.18)'; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(245, 158, 11, 0.08)'; }}
-                    title="Insertar plantilla Error / Log"
-                  >
-                    <AlertTriangle size={11} /> + Error / Log
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSanitizeInputTable}
-                    style={{
-                      background: 'rgba(168, 85, 247, 0.08)',
-                      border: '1px solid rgba(168, 85, 247, 0.22)',
-                      borderRadius: '6px',
-                      padding: '2px 8px',
-                      fontSize: '10.5px',
-                      fontWeight: 600,
-                      color: '#c084fc',
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      transition: 'all 0.2s'
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(168, 85, 247, 0.18)'; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(168, 85, 247, 0.08)'; }}
-                    title="Limpiar y formatear tabla pegada de Excel, Sheets, terminal o SQL"
-                  >
-                    <Table size={11} /> Formatear Tabla
-                  </button>
-
-                  {/* Botón para adjuntar capturas / imágenes */}
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    style={{
-                      background: pendingAttachments.length > 0 ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.05)',
-                      border: pendingAttachments.length > 0 ? '1px solid rgba(56, 189, 248, 0.45)' : '1px solid rgba(255, 255, 255, 0.12)',
-                      borderRadius: '6px',
-                      padding: '2px 8px',
-                      fontSize: '10.5px',
-                      fontWeight: 600,
-                      color: pendingAttachments.length > 0 ? '#38bdf8' : '#94a3b8',
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      transition: 'all 0.2s'
-                    }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(56, 189, 248, 0.18)'; e.currentTarget.style.color = '#38bdf8'; }}
-                    onMouseLeave={(e) => { 
-                      e.currentTarget.style.background = pendingAttachments.length > 0 ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.05)';
-                      e.currentTarget.style.color = pendingAttachments.length > 0 ? '#38bdf8' : '#94a3b8';
-                    }}
-                    title="Adjuntar captura de pantalla (o pega directamente con Ctrl+V)"
-                  >
-                    <ImageIcon size={11} /> {pendingAttachments.length > 0 ? `Capturas (${pendingAttachments.length})` : 'Adjuntar Captura'}
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={handleFileSelect}
-                    style={{ display: 'none' }}
-                  />
-                </div>
-
+              {/* Capsule Inner Toolbar (Integrated Send/Update Button on Right) */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '8px' }}>
                 <button
                   onClick={() => handleSend()}
                   disabled={isProcessing || (!inputValue.trim() && pendingAttachments.length === 0)}
@@ -2769,98 +2975,14 @@ export default function JiraEscalationView() {
                   {currentTicket ? 'Ticket Jira Estructurado' : 'Panel de Telemetría & Diagnóstico'}
                 </span>
               </div>
-              <span style={{
-                fontSize: '9.5px',
-                fontWeight: 800,
-                textTransform: 'uppercase',
-                padding: '2px 8px',
-                borderRadius: '100px',
-                background: currentTicket ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)',
-                color: currentTicket ? '#4ade80' : '#facc15',
-                border: currentTicket ? '1px solid rgba(34, 197, 94, 0.3)' : '1px solid rgba(234, 179, 8, 0.3)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px'
-              }}>
-                <span style={{
-                  width: '5px',
-                  height: '5px',
-                  borderRadius: '50%',
-                  background: currentTicket ? '#22c55e' : '#facc15',
-                  animation: 'beaconPulse 1.5s infinite'
-                }} />
-                {currentTicket ? 'Completado · Listo' : (isProcessing ? 'Sintetizando...' : 'Recolección en Curso')}
-              </span>
             </div>
 
             {currentTicket && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {/* Botón Descargar Imagen */}
-                <button
-                  onClick={handleExportImage}
-                  disabled={isExporting !== null}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    background: 'rgba(56, 189, 248, 0.12)',
-                    color: '#38bdf8',
-                    border: '1px solid rgba(56, 189, 248, 0.35)',
-                    borderRadius: '8px',
-                    padding: '5px 11px',
-                    fontSize: '11.5px',
-                    fontWeight: 700,
-                    cursor: isExporting !== null ? 'not-allowed' : 'pointer',
-                    transition: 'all 0.2s',
-                    opacity: isExporting !== null ? 0.6 : 1
-                  }}
-                  title="Descargar ticket como imagen PNG en alta resolución"
-                  onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(56, 189, 248, 0.22)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(56, 189, 248, 0.12)'; }}
-                >
-                  {isExporting === 'image' ? (
-                    <RefreshCw size={13} className="animate-spin" />
-                  ) : (
-                    <ImageIcon size={13} />
-                  )}
-                  {isExporting === 'image' ? 'Generando...' : 'Imagen'}
-                </button>
-
-                {/* Botón Descargar PDF */}
-                <button
-                  onClick={handleExportPdf}
-                  disabled={isExporting !== null}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    background: 'rgba(168, 85, 247, 0.12)',
-                    color: '#c084fc',
-                    border: '1px solid rgba(168, 85, 247, 0.35)',
-                    borderRadius: '8px',
-                    padding: '5px 11px',
-                    fontSize: '11.5px',
-                    fontWeight: 700,
-                    cursor: isExporting !== null ? 'not-allowed' : 'pointer',
-                    transition: 'all 0.2s',
-                    opacity: isExporting !== null ? 0.6 : 1
-                  }}
-                  title="Descargar ticket como documento PDF profesional"
-                  onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(168, 85, 247, 0.22)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(168, 85, 247, 0.12)'; }}
-                >
-                  {isExporting === 'pdf' ? (
-                    <RefreshCw size={13} className="animate-spin" />
-                  ) : (
-                    <FileDown size={13} />
-                  )}
-                  {isExporting === 'pdf' ? 'Generando...' : 'PDF'}
-                </button>
-
                 {/* Botón Resumen Slack */}
                 <button
                   onClick={handleCopySlackSummary}
-                  disabled={isExporting !== null || isGeneratingSlackSummary}
+                  disabled={isGeneratingSlackSummary}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -2872,9 +2994,9 @@ export default function JiraEscalationView() {
                     padding: '5px 11px',
                     fontSize: '11.5px',
                     fontWeight: 700,
-                    cursor: (isExporting !== null || isGeneratingSlackSummary) ? 'not-allowed' : 'pointer',
+                    cursor: isGeneratingSlackSummary ? 'not-allowed' : 'pointer',
                     transition: 'all 0.2s',
-                    opacity: (isExporting !== null || isGeneratingSlackSummary) ? 0.6 : 1
+                    opacity: isGeneratingSlackSummary ? 0.6 : 1
                   }}
                   title="Generar y copiar resumen ultra corto para responder en el grupo de Slack"
                   onMouseEnter={(e) => { 
@@ -2916,12 +3038,53 @@ export default function JiraEscalationView() {
                     transition: 'all 0.2s'
                   }}
                   title={currentTicket?.attachments?.length > 0
-                    ? `Copiar ticket completo con ${currentTicket.attachments.length} captura(s) juntas para Jira`
+                    ? "1. Copia el texto limpio del ticket sin imágenes rotas para pegar en Jira"
                     : "Copiar contenido de la descripción para Jira (sin título)"}
                 >
                   {copiedSection === 'full' ? <Check size={13} /> : <Copy size={13} />}
                   {copiedSection === 'full' ? '¡Copiado!' : 'Copiar Ticket'}
                 </button>
+
+                {/* Acceso rápido: Copiar capturas (1 o varias en 1 imagen) */}
+                {validTicketAttachments.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCopyAllImages}
+                    disabled={isCopyingAllImages}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      background: copiedSection === 'allImages' ? 'rgba(34, 197, 94, 0.22)' : 'rgba(56, 189, 248, 0.14)',
+                      color: copiedSection === 'allImages' ? '#4ade80' : '#38bdf8',
+                      border: copiedSection === 'allImages' ? '1px solid rgba(34, 197, 94, 0.45)' : '1px solid rgba(56, 189, 248, 0.35)',
+                      borderRadius: '8px',
+                      padding: '5px 11px',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      cursor: isCopyingAllImages ? 'wait' : 'pointer',
+                      transition: 'all 0.2s'
+                    }}
+                    title={validTicketAttachments.length === 1
+                      ? "2. Copiar la captura adjunta para pegar debajo de Evidencias en Jira (Ctrl+V)"
+                      : `2. Une las ${validTicketAttachments.length} capturas en 1 imagen vertical para pegar debajo de Evidencias en Jira (Ctrl+V)`}
+                  >
+                    {isCopyingAllImages ? (
+                      <RefreshCw size={13} className="animate-spin" />
+                    ) : copiedSection === 'allImages' ? (
+                      <Check size={13} />
+                    ) : (
+                      <ImageIcon size={13} />
+                    )}
+                    {isCopyingAllImages
+                      ? 'Combinando...'
+                      : copiedSection === 'allImages'
+                        ? '¡Capturas copiadas!'
+                        : validTicketAttachments.length === 1
+                          ? 'Copiar Captura'
+                          : `Copiar ${validTicketAttachments.length} en 1`}
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -2988,7 +3151,6 @@ export default function JiraEscalationView() {
                 {/* Visual Structured Jira Cloud Document Mode */}
                 {previewMode === 'structured' ? (
                   <div
-                    ref={ticketExportRef}
                     style={{
                       background: '#1d2125',
                       border: '1px solid #282e33',
@@ -3365,16 +3527,53 @@ export default function JiraEscalationView() {
                         borderRadius: '6px',
                         padding: '12px 14px'
                       }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '10px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                             <ImageIcon size={15} color="#38bdf8" />
                             <span style={{ color: '#38bdf8', fontWeight: 800, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                               Evidencias y Capturas Adjuntas ({currentTicket.attachments.length})
                             </span>
                           </div>
-                          <span style={{ fontSize: '10.5px', color: '#8c9bab' }} className="no-export">
-                            Al pulsar <strong>Copiar Ticket</strong> se incluyen todas las capturas, o usa <strong>Copiar</strong> para pegarlas individualmente.
-                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }} className="no-export">
+                            {validTicketAttachments.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={handleCopyAllImages}
+                                disabled={isCopyingAllImages}
+                                style={{
+                                  background: copiedSection === 'allImages' ? 'rgba(34, 197, 94, 0.16)' : 'rgba(56, 189, 248, 0.14)',
+                                  border: copiedSection === 'allImages' ? '1px solid rgba(34, 197, 94, 0.45)' : '1px solid rgba(56, 189, 248, 0.35)',
+                                  borderRadius: '5px',
+                                  padding: '4px 10px',
+                                  color: copiedSection === 'allImages' ? '#4ade80' : '#38bdf8',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  cursor: isCopyingAllImages ? 'wait' : 'pointer',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  transition: 'all 0.15s'
+                                }}
+                                title="Une todas las capturas en una sola imagen vertical y la copia al portapapeles para pegar con Ctrl+V en Jira"
+                              >
+                                {isCopyingAllImages ? (
+                                  <RefreshCw size={11} className="animate-spin" />
+                                ) : copiedSection === 'allImages' ? (
+                                  <Check size={11} />
+                                ) : (
+                                  <Copy size={11} />
+                                )}
+                                {isCopyingAllImages
+                                  ? 'Combinando...'
+                                  : copiedSection === 'allImages'
+                                    ? '¡Todas copiadas!'
+                                    : 'Copiar todas (1 imagen)'}
+                              </button>
+                            )}
+                            <span style={{ fontSize: '10.5px', color: '#8c9bab' }}>
+                              O usa <strong>Copiar</strong> en cada captura individual.
+                            </span>
+                          </div>
                         </div>
 
                         <div style={{

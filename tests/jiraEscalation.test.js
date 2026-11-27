@@ -188,5 +188,33 @@ describe('Jira Escalation — Portapapeles Enriquecido HTML con Imágenes (compi
     assert.ok(html.includes('<h3>📄 Contexto del Caso</h3>'));
     assert.ok(html.includes('Error 500 en endpoint de matrícula'));
   });
+
+  test('con includeEmbeddedImages: false incluye solo el encabezado de Evidencias sin <img> ni enlaces rotos', () => {
+    const dummyAttachments = [
+      {
+        name: 'captura_1.png',
+        dataUrl: 'data:image/png;base64,AAAA',
+        sizeKb: 173
+      },
+      {
+        name: 'captura_2.png',
+        dataUrl: 'data:image/png;base64,BBBB',
+        sizeKb: 126
+      }
+    ];
+
+    const html = compileDescriptionHtml(sampleSections, dummyAttachments, { includeEmbeddedImages: false });
+    assert.ok(html.includes('<h3>📸 Evidencias y Capturas Adjuntas</h3>'));
+    assert.equal(html.includes('<img'), false);
+    assert.equal(html.includes('data:image'), false);
+    assert.equal(html.includes('captura_1.png'), false);
+    assert.equal(html.includes('captura_2.png'), false);
+
+    const htmlEmpty = compileDescriptionHtml(sampleSections, [], { includeEmbeddedImages: false });
+    assert.equal(htmlEmpty.includes('Evidencias y Capturas Adjuntas'), false);
+
+    const htmlNull = compileDescriptionHtml(sampleSections, null, { includeEmbeddedImages: false });
+    assert.equal(htmlNull.includes('Evidencias y Capturas Adjuntas'), false);
+  });
 });
 

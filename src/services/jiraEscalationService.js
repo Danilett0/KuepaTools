@@ -465,9 +465,10 @@ function textToHtmlParagraphs(text) {
  * incluyendo encabezados semánticos y etiquetas <img> con sus datos en Base64/DataURL
  * para que Jira Cloud u otros editores ricos peguen el texto y las capturas simultáneamente.
  */
-export function compileDescriptionHtml(sections, attachments = []) {
+export function compileDescriptionHtml(sections, attachments = [], options = {}) {
   if (!sections) return '';
   const normalizedSections = typeof sections === 'string' ? { context: sections } : sections;
+  const includeEmbeddedImages = options?.includeEmbeddedImages !== false;
 
   const context = normalizedSections.context || '';
   const validationData = normalizedSections.validationData || normalizedSections.affectedEntities || '';
@@ -510,19 +511,21 @@ export function compileDescriptionHtml(sections, attachments = []) {
 
   if (attachments && attachments.length > 0) {
     htmlParts.push(`<h3>📸 Evidencias y Capturas Adjuntas</h3>`);
-    attachments.forEach(att => {
-      const src = att.dataUrl || (att.base64 && att.mimeType ? `data:${att.mimeType};base64,${att.base64}` : '');
-      const cleanName = (att.name || 'Captura de evidencia')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-      const sizeText = att.sizeKb ? ` (${att.sizeKb} KB)` : '';
+    if (includeEmbeddedImages) {
+      attachments.forEach(att => {
+        const src = att.dataUrl || (att.base64 && att.mimeType ? `data:${att.mimeType};base64,${att.base64}` : '');
+        const cleanName = (att.name || 'Captura de evidencia')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+        const sizeText = att.sizeKb ? ` (${att.sizeKb} KB)` : '';
 
-      htmlParts.push(`<p><strong>🖼️ ${cleanName}${sizeText}</strong></p>`);
-      if (src) {
-        htmlParts.push(`<p><img src="${src}" alt="${cleanName}" style="max-width: 100%; height: auto; border-radius: 4px; margin-top: 4px; margin-bottom: 8px;" /></p>`);
-      }
-    });
+        htmlParts.push(`<p><strong>🖼️ ${cleanName}${sizeText}</strong></p>`);
+        if (src) {
+          htmlParts.push(`<p><img src="${src}" alt="${cleanName}" style="max-width: 100%; height: auto; border-radius: 4px; margin-top: 4px; margin-bottom: 8px;" /></p>`);
+        }
+      });
+    }
   }
 
   return htmlParts.join('\n');
