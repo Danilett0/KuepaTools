@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Copy, Check, FileSpreadsheet } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { tableToTSV, isMongoObjectId } from '../../utils/tableParser';
+import { copyTextToClipboard } from '../../services/ticketExportService';
 
 /**
  * AiTableBlock
@@ -14,18 +15,20 @@ export default function AiTableBlock({ table, title = 'Tabla de Datos' }) {
 
   if (!table || !table.headers || !table.rows) return null;
 
-  const handleCopyTable = () => {
+  const handleCopyTable = async () => {
     const tsv = tableToTSV(table);
-    navigator.clipboard.writeText(tsv);
+    const ok = await copyTextToClipboard(tsv);
+    if (!ok) { toast.error('No se pudo copiar la tabla'); return; }
     setCopied(true);
     toast.success(`Tabla copiada (${table.rows.length} filas) ✨`);
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleCopyCell = (e, val, key) => {
+  const handleCopyCell = async (e, val, key) => {
     e.stopPropagation();
     if (!val) return;
-    navigator.clipboard.writeText(val);
+    const ok = await copyTextToClipboard(val);
+    if (!ok) { toast.error('No se pudo copiar'); return; }
     setCopiedCell(key);
     toast.success(`Copiado: ${val}`, { autoClose: 1500 });
     setTimeout(() => setCopiedCell(null), 1500);

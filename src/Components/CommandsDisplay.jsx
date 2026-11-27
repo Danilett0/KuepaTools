@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { toast } from "react-toastify";
 import { Copy, Check, X, ChevronDown, ChevronRight } from "lucide-react";
+import { copyTextToClipboard } from "../services/ticketExportService";
 
 function CommandsDisplay({ commands, onClear, defaultExpanded = false }) {
   const [copiedIndex, setCopiedIndex] = useState(null);
@@ -14,20 +15,26 @@ function CommandsDisplay({ commands, onClear, defaultExpanded = false }) {
 
   if (!commands || commands.length === 0) return null;
 
-  const copyOne = (cmd, index) => {
-    navigator.clipboard.writeText(cmd.trim()).then(() => {
-      setCopiedIndex(index);
-      setTimeout(() => setCopiedIndex(null), 1500);
-    });
+  const copyOne = async (cmd, index) => {
+    const ok = await copyTextToClipboard(cmd.trim());
+    if (!ok) {
+      toast.error("No se pudo copiar el comando");
+      return;
+    }
+    setCopiedIndex(index);
+    setTimeout(() => setCopiedIndex(null), 1500);
   };
 
-  const copyAll = () => {
+  const copyAll = async () => {
     const text = commands.map((c) => c.trim()).join("\n");
-    navigator.clipboard.writeText(text).then(() => {
-      setCopiedAll(true);
-      toast.success("Todos los comandos copiados al portapapeles");
-      setTimeout(() => setCopiedAll(false), 1500);
-    });
+    const ok = await copyTextToClipboard(text);
+    if (!ok) {
+      toast.error("No se pudieron copiar los comandos");
+      return;
+    }
+    setCopiedAll(true);
+    toast.success("Todos los comandos copiados al portapapeles");
+    setTimeout(() => setCopiedAll(false), 1500);
   };
 
   let actionSuffixNode = null;

@@ -16,7 +16,8 @@ import AiTableBlock from './AiTableBlock';
 import { extractTableFromText } from '../../utils/tableParser';
 import { cleanMarkdownForClipboard } from '../../utils/textFormatters';
 import { matchAcademicTerm } from '../../utils/academicTerms';
-import { copyElementAsImage } from '../../services/ticketExportService';
+import { copyElementAsImage, copyTextToClipboard } from '../../services/ticketExportService';
+import { sanitizePostgrestTerm } from '../../services/usuariosService';
 
 const renderCommandSyntax = (cmd, isCopied) => {
   if (isCopied) {
@@ -109,7 +110,6 @@ export default function KuepaCommandPalette() {
       setTimeout(() => {
         inputRef.current?.focus();
       }, 100);
-      handleClearChat();
       loadKeyFromDb();
     } else {
       if (abortControllerRef.current) {
@@ -166,18 +166,26 @@ export default function KuepaCommandPalette() {
 
     try {
       const { AgentOrchestrator } = await import('../../services/AgentOrchestrator');
-      const cleanApiKey = apiKey.replace(/['"]/g, '').trim();
+      const cleanApiKey = String(apiKey || '').replace(/['"]/g, '').trim();
       const orchestrator = new AgentOrchestrator(cleanApiKey, aiAlliance, { 
         model: aiModel,
         signal: currentAbortController.signal 
       });
 
-      // Loop for QUERY resolutions
+      // Loop for QUERY resolutions (máximo 6 iteraciones para evitar loops infinitos por alucinación del LLM)
       let currentHistory = [...historyToProcess];
       let isFinalResult = false;
       let finalResult = null;
+      let queryIterations = 0;
+      const MAX_QUERY_ITERATIONS = 6;
 
       while (!isFinalResult) {
+        if (queryIterations >= MAX_QUERY_ITERATIONS) {
+          console.warn(`[AgentPipeline] Se alcanzó el límite de ${MAX_QUERY_ITERATIONS} consultas a BD. Abortando loop de QUERY para evitar ciclo infinito.`);
+          toast.warn('El asistente realizó demasiadas consultas a la base de datos. Intenta reformular tu mensaje.');
+          break;
+        }
+        queryIterations++;
         if (currentAbortController.signal.aborted) return;
 
         const lastMsgText = currentHistory[currentHistory.length - 1].text;
@@ -200,7 +208,7 @@ export default function KuepaCommandPalette() {
           try {
             if (table === 'alianzas') {
               let query = supabase.from('alianzas').select('mongo_id, name').order('name');
-              const cleanTerm = (searchTerm || '').trim();
+              const cleanTerm = sanitizePostgrestTerm(searchTerm);
               const isGeneric = !cleanTerm || /^(?:todas?|todos?|alianzas?|lista(?:do)?|catalogo|catálogo)$/i.test(cleanTerm);
               if (!isGeneric) {
                 const words = cleanTerm.split(/\s+(?:y|o|en|de)\s+|\s+/).filter(w => w.length > 2);
@@ -220,7 +228,10 @@ export default function KuepaCommandPalette() {
               const { data } = await supabase.from('programas').select('mongo_id, name').eq('alliance_id', ALLIANCE_IDS[aiAlliance]).ilike('name', `%${searchTerm || ''}%`).limit(10);
               if (data && data.length) dbResultsStr = data.map(d => `ID: ${d.mongo_id}, Nombre: ${d.name}`).join(' | ');
             } else if (table === 'estados') {
-              const { data } = await supabase.from('estados').select('mongo_id, name').ilike('name', `%${searchTerm || ''}%`).limit(20);
+              // Filtrar por alianza activa para devolver sólo estados válidos en el contexto actual
+              const { data } = await supabase.from('estados').select('mongo_id, name')
+                .eq('alliance_id', ALLIANCE_IDS[aiAlliance])
+                .ilike('name', `%${searchTerm || ''}%`).limit(20);
               if (data && data.length) {
                 dbResultsStr = data.map(d => `ID: ${d.mongo_id}, Nombre: ${d.name}`).join(' | ');
               }
@@ -473,6 +484,7 @@ export default function KuepaCommandPalette() {
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && isCommandPaletteOpen) {
+        e.preventDefault();
         if (editingIndex !== null) {
           setEditingIndex(null);
           setEditingText('');
@@ -528,34 +540,43 @@ export default function KuepaCommandPalette() {
     }
   }, [inputValue, pastedTable, editingIndex]);
 
-  const handleCopyCommands = (commands, batchIndex) => {
+  const handleCopyCommands = async (commands, batchIndex) => {
     const textToCopy = commands.join('\n');
-    navigator.clipboard.writeText(textToCopy).then(() => {
-      if (batchIndex !== undefined) {
-        setCopiedCommandKeys(prev => {
-          const next = { ...prev };
-          commands.forEach((_, i) => {
-            next[`${batchIndex}-${i}`] = true;
-          });
-          return next;
+    const ok = await copyTextToClipboard(textToCopy);
+    if (!ok) {
+      toast.error("No se pudieron copiar los comandos");
+      return;
+    }
+    if (batchIndex !== undefined) {
+      setCopiedCommandKeys(prev => {
+        const next = { ...prev };
+        commands.forEach((_, i) => {
+          next[`${batchIndex}-${i}`] = true;
         });
-      }
-      toast.success(commands.length > 1 ? "Comandos copiados al portapapeles ✨" : "Comando copiado al portapapeles ✨");
-    });
+        return next;
+      });
+    }
+    toast.success(commands.length > 1 ? "Comandos copiados al portapapeles ✨" : "Comando copiado al portapapeles ✨");
   };
 
-  const handleCopySingleCommand = (cmd, key) => {
-    navigator.clipboard.writeText(cmd).then(() => {
-      setCopiedCommandKeys(prev => ({ ...prev, [key]: true }));
-      toast.success("Comando copiado al portapapeles ✨");
-    });
+  const handleCopySingleCommand = async (cmd, key) => {
+    const ok = await copyTextToClipboard(cmd);
+    if (!ok) {
+      toast.error("No se pudo copiar el comando");
+      return;
+    }
+    setCopiedCommandKeys(prev => ({ ...prev, [key]: true }));
+    toast.success("Comando copiado al portapapeles ✨");
   };
 
-  const handleCopyTicketResponse = (text, key) => {
-    navigator.clipboard.writeText(text).then(() => {
-      setCopiedTicketKeys(prev => ({ ...prev, [key]: true }));
-      toast.success("Respuesta para el ticket copiada al portapapeles ✨");
-    });
+  const handleCopyTicketResponse = async (text, key) => {
+    const ok = await copyTextToClipboard(text);
+    if (!ok) {
+      toast.error("No se pudo copiar la respuesta");
+      return;
+    }
+    setCopiedTicketKeys(prev => ({ ...prev, [key]: true }));
+    toast.success("Respuesta para el ticket copiada al portapapeles ✨");
   };
 
   const handleCopyTicketImage = async (cardElement, index) => {
@@ -1049,9 +1070,10 @@ export default function KuepaCommandPalette() {
                                 <div className="user-msg-actions" style={{ display: 'flex', alignItems: 'center', gap: '4px', opacity: 0, transition: 'opacity 0.2s ease' }}>
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      navigator.clipboard.writeText(msg.text);
-                                      toast.success('Mensaje copiado al portapapeles');
+                                    onClick={async () => {
+                                      const ok = await copyTextToClipboard(msg.text);
+                                      if (ok) toast.success('Mensaje copiado al portapapeles');
+                                      else toast.error('No se pudo copiar el mensaje');
                                     }}
                                     style={{
                                       background: 'rgba(255, 255, 255, 0.08)',
@@ -1671,11 +1693,15 @@ export default function KuepaCommandPalette() {
                                     }}>
                                       <button
                                         type="button"
-                                        onClick={() => {
+                                        onClick={async () => {
                                           const rawText = msg.text || parsedResult?.message || '';
                                           if (!rawText) return;
                                           const textToCopy = cleanMarkdownForClipboard(rawText);
-                                          navigator.clipboard.writeText(textToCopy);
+                                          const ok = await copyTextToClipboard(textToCopy);
+                                          if (!ok) {
+                                            toast.error('No se pudo copiar la respuesta');
+                                            return;
+                                          }
                                           setCopiedResponseKeys(prev => ({ ...prev, [index]: true }));
                                           toast.success('Respuesta copiada (texto limpio) ✨');
                                           setTimeout(() => {

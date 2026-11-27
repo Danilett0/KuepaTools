@@ -107,4 +107,17 @@ describe('AgentOrchestrator — Progress vs Deliverable Safeguard', () => {
     assert.match(ticketResponse, /Javier Enrique Martinez Carabali/);
     assert.match(ticketResponse, /23878/);
   });
+
+  test('change_status sin status_id no genera comillas dobles duplicadas en el comando', () => {
+    const cmds = generateCommandsFromActions([
+      {
+        action_type: 'change_status',
+        student_id: '698510fabdc0ec2a03ae8653',
+        program_id: '602169e217b5c8a27f9e9c06',
+        status_name: 'Regular'
+      }
+    ]);
+    assert.equal(cmds.length, 1);
+    assert.equal(cmds[0], 'magik run:prod status:change["602169e217b5c8a27f9e9c06","Regular","698510fabdc0ec2a03ae8653"]');
+  });
 });

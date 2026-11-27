@@ -40,6 +40,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { getGlobalSetting } from '../../services/settingsService';
 import { processJiraEscalation, compileDescription, compileDescriptionHtml, generateSlackSummaryWithAI } from '../../services/jiraEscalationService';
 import { exportTicketAsImage, exportTicketAsPdf, copyTextToClipboard } from '../../services/ticketExportService';
+import { sanitizeTicketForStorage, sanitizeConversationForStorage } from '../../utils/storageSanitizers';
 import { DEFAULT_AI_MODEL, AVAILABLE_AI_MODELS } from '../../services/aiService';
 import { isTableContent, sanitizeTableOrDump, convertMarkdownTablesToJira, parseMarkdownTable } from '../../services/tableSanitizerService';
 import { processImageFile, copyImageToClipboard, downloadImage, MAX_ATTACHMENTS_PER_TICKET } from '../../services/imageCompressionService';
@@ -644,13 +645,7 @@ function TicketDraftRadar({ conversation, lastQuestions, onInsertHint }) {
   if (/calificaci[oó]n|nota/i.test(userText)) modulesFound.push('calificaciones');
   if (/500|error|timeout|validaci[oó]n/i.test(userText)) modulesFound.push('error de validación');
 
-  const questions = lastQuestions && lastQuestions.length > 0
-    ? lastQuestions
-    : [
-        "¿Cuál es el ObjectId de MongoDB o cédula del estudiante?",
-        "¿Cuál es el mensaje exacto de error devuelto?",
-        "¿Qué acción previa generó la discrepancia?"
-      ];
+  const questions = Array.isArray(lastQuestions) ? lastQuestions : [];
 
   return (
     <div style={{
@@ -707,7 +702,7 @@ function TicketDraftRadar({ conversation, lastQuestions, onInsertHint }) {
               </span>
             </div>
             <p style={{ margin: '2px 0 0', fontSize: '11.5px', color: '#8c9bab' }}>
-              La IA está correlacionando incidentes y esperando los últimos parámetros para compilar el ticket final.
+              Puedes describir el caso (visual o general) o agregar identificadores opcionales para complementar el ticket.
             </p>
           </div>
         </div>
@@ -721,7 +716,7 @@ function TicketDraftRadar({ conversation, lastQuestions, onInsertHint }) {
             animation: 'beaconPulse 1.5s infinite'
           }} />
           <span style={{ fontSize: '11px', fontWeight: 700, color: '#facc15' }}>
-            {questions.length} Parámetros Pendientes
+            {questions.length > 0 ? `${questions.length} Sugerencias Opcionales` : 'Contexto en Curso'}
           </span>
         </div>
       </div>
@@ -823,13 +818,14 @@ function TicketDraftRadar({ conversation, lastQuestions, onInsertHint }) {
 
           {uniqueIncs.length === 0 && uniqueMongoIds.length === 0 && statesFound.length === 0 && modulesFound.length === 0 && (
             <span style={{ fontSize: '11.5px', color: '#8c9bab', fontStyle: 'italic' }}>
-              Esperando primer identificador (INC, Mongo ID o Cédula)...
+              Sin IDs de estudiante (opcional: puedes escalar temas visuales o generales sin ID)...
             </span>
           )}
         </div>
       </div>
 
-      {/* ── Card 2: Requerimientos Pendientes (Interactive Cards) ── */}
+      {/* ── Card 2: Contexto Adicional Sugerido (solo si la IA preguntó algo puntual) ── */}
+      {questions.length > 0 && (
       <div style={{
         background: '#1d2125',
         border: '1px solid #282e33',
@@ -848,7 +844,7 @@ function TicketDraftRadar({ conversation, lastQuestions, onInsertHint }) {
             alignItems: 'center',
             gap: '6px'
           }}>
-            <AlertTriangle size={13} /> Parámetros Faltantes Requeridos por Ingeniería:
+            <AlertTriangle size={13} /> Contexto Adicional Sugerido (Opcional):
           </span>
           <span style={{ fontSize: '10.5px', color: '#8c9bab' }}>
             Haz clic en un punto para responderlo
@@ -917,6 +913,7 @@ function TicketDraftRadar({ conversation, lastQuestions, onInsertHint }) {
           ))}
         </div>
       </div>
+      )}
 
       {/* ── Card 3: Blueprint Holográfico del Ticket ── */}
       <div style={{
@@ -964,7 +961,7 @@ function TicketDraftRadar({ conversation, lastQuestions, onInsertHint }) {
               2. Datos de Validación
             </span>
             <span style={{ fontSize: '9.5px', color: '#8c9bab' }}>
-              INC, Cédula y MongoIDs
+              Vista, módulo o IDs (si aplica)
             </span>
           </div>
           <div style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid #282e33', borderRadius: '6px', padding: '8px 10px' }}>
@@ -1090,9 +1087,13 @@ export default function JiraEscalationView() {
   const activeModelObj = AVAILABLE_AI_MODELS.find(m => m.id === aiModel) || AVAILABLE_AI_MODELS[0];
   
   const [inputValue, setInputValue] = useLocalStorage('jira_escalation_input', '');
-  const [conversation, setConversation] = useLocalStorage('jira_escalation_conversation', []);
+  const [conversation, setConversation] = useLocalStorage('jira_escalation_conversation', [], {
+    serialize: sanitizeConversationForStorage
+  });
   const [isProcessing, setIsProcessing] = useState(false);
-  const [currentTicket, setCurrentTicket] = useLocalStorage('jira_escalation_ticket', null);
+  const [currentTicket, setCurrentTicket] = useLocalStorage('jira_escalation_ticket', null, {
+    serialize: sanitizeTicketForStorage
+  });
   const [pendingAttachments, setPendingAttachments] = useState([]);
   const [activeLightboxImage, setActiveLightboxImage] = useState(null);
   const fileInputRef = useRef(null);
@@ -1139,13 +1140,22 @@ export default function JiraEscalationView() {
         summary: trimmed
       }));
     } else {
-      setCurrentTicket(prev => ({
-        ...prev,
-        sections: {
+      setCurrentTicket(prev => {
+        const nextSections = {
           ...prev?.sections,
           [sectionKey]: editDraftValue
-        }
-      }));
+        };
+        const attachments = prev?.attachments || [];
+        const descriptionMarkdown = compileDescription(nextSections, 'markdown', attachments);
+        const descriptionJiraMarkup = compileDescription(nextSections, 'jiraMarkup', attachments);
+        return {
+          ...prev,
+          sections: nextSections,
+          descriptionMarkdown,
+          descriptionJiraMarkup,
+          description: descriptionMarkdown
+        };
+      });
     }
     setEditingSection(null);
     setEditDraftValue('');
@@ -2277,7 +2287,7 @@ export default function JiraEscalationView() {
                           boxShadow: 'inset 0 1px 1px rgba(255,255,255,0.05)'
                         }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#facc15', fontSize: '11.5px', fontWeight: 800, marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                            <AlertTriangle size={13} /> Parámetros indispensables para resolución:
+                            <AlertTriangle size={13} /> Contexto adicional útil:
                           </div>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                             {msg.questions.map((q, qIdx) => (
@@ -2486,10 +2496,10 @@ export default function JiraEscalationView() {
                 onPaste={handlePaste}
                 placeholder={
                   lastMissingQuestions.length > 0 
-                    ? "Responde las preguntas o aclara los datos faltantes..." 
+                    ? "Responde o agrega cualquier detalle adicional..." 
                     : currentTicket 
-                      ? "Escribe apuntes, cambios o pega capturas adicionales con Ctrl+V..." 
-                      : "Escribe o pega el caso aquí (o pega capturas de pantalla con Ctrl+V)..."
+                      ? "Agrega contexto, un ID/INC/Cédula para complementar, o capturas con Ctrl+V..." 
+                      : "Describe el caso (visual, error general o con ID/INC) o pega capturas con Ctrl+V..."
                 }
                 rows={2}
                 disabled={isProcessing}
@@ -3390,24 +3400,31 @@ export default function JiraEscalationView() {
                                   height: '115px',
                                   background: '#090d12',
                                   position: 'relative',
-                                  cursor: 'pointer',
+                                  cursor: att.dataUrl ? 'pointer' : 'default',
                                   display: 'flex',
                                   alignItems: 'center',
                                   justifyContent: 'center',
                                   overflow: 'hidden'
                                 }}
-                                onClick={() => setActiveLightboxImage(att)}
-                                title="Clic para ampliar captura"
+                                onClick={() => att.dataUrl && setActiveLightboxImage(att)}
+                                title={att.dataUrl ? "Clic para ampliar captura" : "Vista previa no disponible tras recargar la sesión"}
                               >
-                                <img 
-                                  src={att.dataUrl} 
-                                  alt={att.name}
-                                  style={{
-                                    width: '100%',
-                                    height: '100%',
-                                    objectFit: 'cover'
-                                  }}
-                                />
+                                {att.dataUrl ? (
+                                  <img 
+                                    src={att.dataUrl} 
+                                    alt={att.name}
+                                    style={{
+                                      width: '100%',
+                                      height: '100%',
+                                      objectFit: 'cover'
+                                    }}
+                                  />
+                                ) : (
+                                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', color: '#64748b', fontSize: '10px', textAlign: 'center', padding: '8px' }}>
+                                    <ImageIcon size={24} color="#475569" />
+                                    <span>Solo metadatos tras recargar</span>
+                                  </div>
+                                )}
                                 <div style={{
                                   position: 'absolute',
                                   bottom: '4px',
@@ -3436,7 +3453,9 @@ export default function JiraEscalationView() {
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} className="no-export">
                                   <button
                                     type="button"
+                                    disabled={!att.dataUrl}
                                     onClick={async () => {
+                                      if (!att.dataUrl) return;
                                       const success = await copyImageToClipboard(att.dataUrl);
                                       if (success) {
                                         toast.success("Imagen copiada al portapapeles. Lista para pegar en Jira con Ctrl+V.");
@@ -3453,19 +3472,21 @@ export default function JiraEscalationView() {
                                       color: '#38bdf8',
                                       fontSize: '10px',
                                       fontWeight: 600,
-                                      cursor: 'pointer',
+                                      cursor: att.dataUrl ? 'pointer' : 'not-allowed',
+                                      opacity: att.dataUrl ? 1 : 0.45,
                                       display: 'flex',
                                       alignItems: 'center',
                                       justifyContent: 'center',
                                       gap: '4px'
                                     }}
-                                    title="Copiar imagen para pegar directo en Jira"
+                                    title={att.dataUrl ? "Copiar imagen para pegar directo en Jira" : "Adjunta nuevamente la imagen para copiarla"}
                                   >
                                     <Copy size={10} /> Copiar
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => downloadImage(att.dataUrl, att.name)}
+                                    disabled={!att.dataUrl}
+                                    onClick={() => att.dataUrl && downloadImage(att.dataUrl, att.name)}
                                     style={{
                                       background: 'rgba(255, 255, 255, 0.05)',
                                       border: '1px solid #282e33',
@@ -3474,13 +3495,14 @@ export default function JiraEscalationView() {
                                       color: '#94a3b8',
                                       fontSize: '10px',
                                       fontWeight: 600,
-                                      cursor: 'pointer',
+                                      cursor: att.dataUrl ? 'pointer' : 'not-allowed',
+                                      opacity: att.dataUrl ? 1 : 0.45,
                                       display: 'flex',
                                       alignItems: 'center',
                                       justifyContent: 'center',
                                       gap: '4px'
                                     }}
-                                    title="Descargar archivo de imagen"
+                                    title={att.dataUrl ? "Descargar archivo de imagen" : "No disponible tras recargar"}
                                   >
                                     <FileDown size={10} /> Descargar
                                   </button>

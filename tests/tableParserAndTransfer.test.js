@@ -81,4 +81,26 @@ describe('Table Parser & Formatter', () => {
     assert.ok(clean.includes('• 512: 5fc1417018d8cca721c0ba02'));
     assert.ok(clean.includes('Nota: Sede principal Kuepa: 6021...'));
   });
+
+  // ── Bug original fix: tabla con textos en columnas de grupo NO debe detectarse como traslado ──
+  test('detectTransferTable retorna null cuando las columnas de "grupo" contienen texto, no ObjectIDs', () => {
+    // Esta es la tabla que causaba el bug: INC | Estado | Programa
+    const rawPaste = `23060\tGraduado Tecnólogo\tTECNOLOGÍA EN GESTIÓN ADMINISTRATIVA
+19710\tGraduado Tecnólogo\tTECNOLOGÍA EN GESTIÓN ADMINISTRATIVA
+19341\tGraduado Tecnólogo\tTECNOLOGÍA EN GESTIÓN ADMINISTRATIVA`;
+    const result = extractTableFromText(rawPaste);
+    assert.ok(result !== null, 'debe detectar que hay una tabla');
+    const transfer = detectTransferTable(result.table);
+    assert.equal(transfer, null, 'NO debe interpretar esta tabla como traslado — las columnas 2 y 3 son texto, no ObjectIDs');
+  });
+
+  test('detectTransferTable sigue funcionando correctamente con ObjectIDs reales en las columnas de grupo', () => {
+    const rawPaste = `6998a15d92d9657075fc35f7\t6abfdd45e3470307853cb734\t6a1f092e4306bf1859c7b52b
+698cfadc701b7a3ca5558a98\t6abfdd45e3470307853cb734\t6a1f092e4306bf1859c7b52b`;
+    const result = extractTableFromText(rawPaste);
+    const transfer = detectTransferTable(result.table);
+    assert.ok(transfer !== null, 'debe detectar traslado con ObjectIDs válidos');
+    assert.equal(transfer.isTransfer, true);
+    assert.equal(transfer.items.length, 2);
+  });
 });

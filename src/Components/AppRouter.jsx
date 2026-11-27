@@ -1,5 +1,6 @@
-import React, { lazy, Suspense } from "react";
+import React, { Component, lazy, Suspense } from "react";
 import { useAppStore } from "../store/useAppStore.js";
+import { resolveSafeRoute, deriveRouteBoundaryState } from "../utils/routeGuard.js";
 import SuspenseLoader from "./ui/SuspenseLoader.jsx";
 import PageTransition from "./ui/PageTransition.jsx";
 
@@ -20,15 +21,73 @@ const ExtractGroupsPage = lazy(() => import("./HerramientasAcademicos.jsx").then
 const StudentGroupsPage = lazy(() => import("./HerramientasAcademicos.jsx").then(module => ({ default: module.StudentGroupsPage })));
 const AuditGroupStudentsPage = lazy(() => import("./HerramientasAcademicos.jsx").then(module => ({ default: module.AuditGroupStudentsPage })));
 
+class RouteErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = {
+      hasError: false,
+      error: null,
+      lastResetKey: props.resetKey,
+    };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+
+  static getDerivedStateFromProps(nextProps, prevState) {
+    return deriveRouteBoundaryState(nextProps, prevState);
+  }
+
+  componentDidCatch(error, info) {
+    console.error("Error cargando la vista:", error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          className="content-container"
+          style={{
+            maxWidth: "560px",
+            margin: "24px auto",
+            textAlign: "center",
+            display: "flex",
+            flexDirection: "column",
+            gap: "12px",
+            alignItems: "center",
+          }}
+        >
+          <h3 style={{ margin: 0 }}>No se pudo cargar esta sección</h3>
+          <p style={{ margin: 0, color: "var(--on-surface-variant)", fontSize: "14px" }}>
+            {this.state.error?.message || "Ocurrió un error al descargar o inicializar la vista."}
+          </p>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => this.setState({ hasError: false, error: null })}
+          >
+            Reintentar
+          </button>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
 /**
  * AppRouter
  * Maps the activeComponent ID to its corresponding lazy-loaded page component.
  */
 export default function AppRouter() {
   const activeComponent = useAppStore(state => state.activeComponent);
+  const userRole = useAppStore(state => state.userRole);
+  const safeRoute = resolveSafeRoute(activeComponent, userRole);
   
   const renderComponent = () => {
-    switch (activeComponent) {
+    switch (safeRoute) {
       case "estudiante-360":
         return <Estudiante360 key="estudiante-360" />;
       case "inscripciones-estudiante":
@@ -70,10 +129,12 @@ export default function AppRouter() {
   };
 
   return (
-    <Suspense fallback={<SuspenseLoader />}>
-      <PageTransition transitionKey={activeComponent}>
-        {renderComponent()}
-      </PageTransition>
-    </Suspense>
+    <PageTransition transitionKey={safeRoute}>
+      <RouteErrorBoundary resetKey={safeRoute}>
+        <Suspense key={safeRoute} fallback={<SuspenseLoader />}>
+          {renderComponent()}
+        </Suspense>
+      </RouteErrorBoundary>
+    </PageTransition>
   );
 }

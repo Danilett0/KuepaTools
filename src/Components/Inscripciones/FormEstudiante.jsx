@@ -6,6 +6,7 @@ import CommandsDisplay from '../CommandsDisplay';
 import IncAutocomplete from '../ui/IncAutocomplete';
 import { ALLIANCE_IDS } from '../../utils/constants';
 import { useAppStore } from '../../store/useAppStore';
+import { useFormEscapeClear } from '../../hooks/useFormEscapeClear';
 
 export default function FormEstudiante({ alianza, setAlianza, clearToken }) {
   const aiPrefilledData = useAppStore((state) => state.aiPrefilledData);
@@ -51,11 +52,7 @@ export default function FormEstudiante({ alianza, setAlianza, clearToken }) {
     if (clearToken > 0) handleClear();
   }, [clearToken]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => { if (e.key === 'Escape') handleClear(); };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleClear]);
+  useFormEscapeClear(handleClear);
 
   const handleStudentIdChange = (index, value) => {
     const updated = [...studentIds2];

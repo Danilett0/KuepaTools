@@ -7,6 +7,8 @@ import { useCatalogos } from '../hooks/useCatalogos';
 import AllianceSwitcher from './ui/AllianceSwitcher';
 import { ALLIANCE_IDS } from '../utils/constants';
 import { useAppStore } from '../store/useAppStore';
+import { useFormEscapeClear } from '../hooks/useFormEscapeClear';
+import { copyTextToClipboard } from '../services/ticketExportService';
 
 export default function ProgramasPorEstudiante() {
   const { findUsersByIncList, findUsersByMongoIds, findUser } = useUsuariosCompletos();
@@ -104,7 +106,7 @@ export default function ProgramasPorEstudiante() {
     } finally {
       setLoading(false);
     }
-  }, [parseLines, allianceId, programasMap, findUsersByIncList, findUser]);
+  }, [parseLines, allianceId, programasMap, findUsersByIncList, findUsersByMongoIds, findUser]);
 
   const debounceRef = useRef(null);
 
@@ -142,11 +144,12 @@ export default function ProgramasPorEstudiante() {
   const totalPrograms = results.reduce((acc, r) => acc + r.programs.length, 0);
   const visiblePrograms = filteredResults.reduce((acc, r) => acc + r.programs.length, 0);
 
-  const copiarProgramIds = () => {
+  const copiarProgramIds = async () => {
     const ids = filteredResults.flatMap(r => r.programs.map(p => p.id));
     if (!ids.length) return;
-    navigator.clipboard.writeText(ids.join('\n'));
-    toast.success(`${ids.length} ID${ids.length !== 1 ? 's' : ''} de programa${ids.length !== 1 ? 's' : ''} copiado${ids.length !== 1 ? 's' : ''}`);
+    const ok = await copyTextToClipboard(ids.join('\n'));
+    if (ok) toast.success(`${ids.length} ID${ids.length !== 1 ? 's' : ''} de programa${ids.length !== 1 ? 's' : ''} copiado${ids.length !== 1 ? 's' : ''}`);
+    else toast.error('No se pudieron copiar los IDs');
   };
 
   const handleClear = useCallback(() => {
@@ -155,15 +158,7 @@ export default function ProgramasPorEstudiante() {
     setResults([]);
   }, [setIdsText, setSearchFilter]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        handleClear();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleClear]);
+  useFormEscapeClear(handleClear);
 
   return (
     <div
@@ -439,9 +434,10 @@ export default function ProgramasPorEstudiante() {
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(p.id);
-                                    toast.success(`ID de "${p.name}" copiado`);
+                                  onClick={async () => {
+                                    const ok = await copyTextToClipboard(p.id);
+                                    if (ok) toast.success(`ID de "${p.name}" copiado`);
+                                    else toast.error('No se pudo copiar el ID');
                                   }}
                                   title={`Copiar ID: ${p.id}`}
                                   style={{

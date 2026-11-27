@@ -182,5 +182,11 @@ describe('Jira Escalation — Portapapeles Enriquecido HTML con Imágenes (compi
     assert.ok(html.includes('a &lt; b &amp; c &gt; d'));
     assert.equal(html.includes('<script>'), false);
   });
+
+  test('soporta recibir sections como string plano sin lanzar excepciones', () => {
+    const html = compileDescriptionHtml('Error 500 en endpoint de matrícula');
+    assert.ok(html.includes('<h3>📄 Contexto del Caso</h3>'));
+    assert.ok(html.includes('Error 500 en endpoint de matrícula'));
+  });
 });
 

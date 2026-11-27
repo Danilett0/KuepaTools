@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { getAgregaciones, createAgregacion, updateAgregacion, deleteAgregacion } from '../services/agregacionesService';
 import { toast } from 'react-toastify';
 import { Plus, Edit2, Trash2, Copy, Check, Save, X, Code, Database, Terminal, FileCode2 } from 'lucide-react';
+import { copyTextToClipboard } from '../services/ticketExportService';
 
 export default function AgregacionesPanel() {
   const [agregaciones, setAgregaciones] = useState([]);
@@ -33,15 +34,16 @@ export default function AgregacionesPanel() {
     }
   };
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!selectedAgr?.content) return;
-    navigator.clipboard.writeText(selectedAgr.content)
-      .then(() => {
-        setCopiedCode(true);
-        toast.success('Pipeline copiado al portapapeles', { autoClose: 1600 });
-        setTimeout(() => setCopiedCode(false), 1500);
-      })
-      .catch(() => toast.error('Error al copiar'));
+    const ok = await copyTextToClipboard(selectedAgr.content);
+    if (!ok) {
+      toast.error('Error al copiar');
+      return;
+    }
+    setCopiedCode(true);
+    toast.success('Pipeline copiado al portapapeles', { autoClose: 1600 });
+    setTimeout(() => setCopiedCode(false), 1500);
   };
 
   const handleSave = async () => {

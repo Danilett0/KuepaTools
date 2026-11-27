@@ -49,10 +49,11 @@ export const generateCommandsFromActions = (actions) => {
     const sId = student_id || "[FALTA_ID_ESTUDIANTE]";
 
     switch (action_type) {
-      case "change_status":
-        const stId = status_id || `"${action.status_name}"`; // Si el orquestador no lo tradujo, dejamos el string para el fallback
+      case "change_status": {
+        const stId = status_id || action.status_name || "[FALTA_ID_ESTADO]"; // Si el orquestador no lo tradujo, dejamos el nombre/placeholder sin duplicar comillas
         commands.push(`magik run:prod status:change["${pId}","${stId}","${sId}"]`);
         break;
+      }
         
       case "undo_publication":
         commands.push(`magik run:prod undo:publication ["${gId}"]`);

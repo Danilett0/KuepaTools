@@ -34,6 +34,32 @@ describe('studentHydrator - extractINCs', () => {
     assert.deepEqual(extractINCs(undefined), []);
     assert.deepEqual(extractINCs('texto sin identificadores'), []);
   });
+
+  // ── Bug #2 fix: mínimo 3 dígitos, sin límite superior de valor ───────────
+  test('extrae INCs de 3+ dígitos incluyendo números en el rango válido', () => {
+    const incs = extractINCs('los estudiantes 100 y 999 necesitan traslado');
+    assert.ok(incs.includes('100'), 'debe incluir INC 100');
+    assert.ok(incs.includes('999'), 'debe incluir INC 999');
+  });
+
+  test('no extrae números de 1-2 dígitos (selecciones de menú) como INCs', () => {
+    const incs = extractINCs('respuesta: 1\nel número 2\nescoge el 10');
+    assert.ok(!incs.includes('1'), 'no debe incluir "1"');
+    assert.ok(!incs.includes('2'), 'no debe incluir "2"');
+    assert.ok(!incs.includes('10'), 'no debe incluir "10"');
+  });
+
+  test('no extrae años comunes como INCs', () => {
+    const incs = extractINCs('inscrito en el año 2024, ID del estudiante 15110');
+    assert.ok(!incs.includes('2024'), 'no debe incluir año 2024');
+    assert.ok(incs.includes('15110'), 'debe incluir INC 15110');
+  });
+
+  test('no extrae dígitos de dentro de un ObjectID como INC', () => {
+    const oid = '6998a15d92d9657075fc35f7';
+    const incs = extractINCs(`inscribir en el grupo ${oid}`);
+    assert.equal(incs.length, 0, 'no debe extraer fragmentos del ObjectID como INC');
+  });
 });
 
 describe('studentHydrator - buildContextBlock con grupos inscritos', () => {

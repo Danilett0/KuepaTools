@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { getStatusTheme } from '../../services/student360Service';
+import { copyTextToClipboard } from '../../services/ticketExportService';
 
 export default function FichaPerfil({
   student,
@@ -38,31 +39,31 @@ export default function FichaPerfil({
 
   if (!student) return null;
 
-  const copyMongoId = () => {
+  const copyMongoId = async () => {
     if (!student.mongoId) return;
-    navigator.clipboard.writeText(student.mongoId).then(() => {
-      setCopiedId(true);
-      toast.success('ObjectId copiado al portapapeles');
-      setTimeout(() => setCopiedId(false), 1500);
-    });
+    const ok = await copyTextToClipboard(student.mongoId);
+    if (!ok) { toast.error('No se pudo copiar el ObjectId'); return; }
+    setCopiedId(true);
+    toast.success('ObjectId copiado al portapapeles');
+    setTimeout(() => setCopiedId(false), 1500);
   };
 
-  const copyInc = () => {
+  const copyInc = async () => {
     if (!student.inc) return;
-    navigator.clipboard.writeText(String(student.inc)).then(() => {
-      setCopiedInc(true);
-      toast.success('Código INC copiado al portapapeles');
-      setTimeout(() => setCopiedInc(false), 1500);
-    });
+    const ok = await copyTextToClipboard(String(student.inc));
+    if (!ok) { toast.error('No se pudo copiar el código INC'); return; }
+    setCopiedInc(true);
+    toast.success('Código INC copiado al portapapeles');
+    setTimeout(() => setCopiedInc(false), 1500);
   };
 
-  const copyProgramId = (e, progId) => {
+  const copyProgramId = async (e, progId) => {
     e.stopPropagation();
-    navigator.clipboard.writeText(progId).then(() => {
-      setCopiedProgId(progId);
-      toast.success('ID de programa copiado');
-      setTimeout(() => setCopiedProgId(null), 1500);
-    });
+    const ok = await copyTextToClipboard(progId);
+    if (!ok) { toast.error('No se pudo copiar el ID de programa'); return; }
+    setCopiedProgId(progId);
+    toast.success('ID de programa copiado');
+    setTimeout(() => setCopiedProgId(null), 1500);
   };
 
   const activeProgram = programs.find((p) => p.programId === selectedProgramId) || programs[0];

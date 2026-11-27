@@ -22,6 +22,7 @@ import {
   buildSisGroupUrl,
   getLatestAcademicLevel,
 } from '../../services/student360Service';
+import { copyTextToClipboard } from '../../services/ticketExportService';
 
 export default function ProgramasYGrupos({
   groups = [],
@@ -52,6 +53,7 @@ export default function ProgramasYGrupos({
 
   useEffect(() => {
     setSelectedLevel(getLatestAcademicLevel(levels.list));
+    setGroupFilter('');
   }, [groups]);
 
   useEffect(() => {
@@ -66,12 +68,15 @@ export default function ProgramasYGrupos({
 
   const duplicateGroupIds = useMemo(() => detectDuplicateGroupIds(groups), [groups]);
 
-  const copyGroupId = (id) => {
-    navigator.clipboard.writeText(id).then(() => {
-      setCopiedGroupId(id);
-      toast.success('ID de grupo copiado');
-      setTimeout(() => setCopiedGroupId(null), 1500);
-    });
+  const copyGroupId = async (id) => {
+    const ok = await copyTextToClipboard(id);
+    if (!ok) {
+      toast.error('No se pudo copiar el ID de grupo');
+      return;
+    }
+    setCopiedGroupId(id);
+    toast.success('ID de grupo copiado');
+    setTimeout(() => setCopiedGroupId(null), 1500);
   };
 
   const filteredGroups = useMemo(() => {

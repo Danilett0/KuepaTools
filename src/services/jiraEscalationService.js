@@ -1,6 +1,50 @@
-import { DEFAULT_AI_MODEL, AVAILABLE_AI_MODELS, getApiUrl } from './aiService.js';
+import { DEFAULT_AI_MODEL, DEFAULT_AI_TIMEOUT_MS, getApiUrl } from './aiService.js';
 import { findUser } from './usuariosService.js';
 import { sanitizeTableOrDump, convertMarkdownTablesToJira, parseMarkdownTable } from './tableSanitizerService.js';
+
+/**
+ * Fetches Gemini API with per-attempt timeout and optional external AbortSignal.
+ */
+async function fetchGeminiWithTimeout(url, payload, { timeoutMs = DEFAULT_AI_TIMEOUT_MS, signal = null } = {}) {
+  const controller = new AbortController();
+  let timer = null;
+  let timedOut = false;
+
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  const onExternalAbort = () => controller.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) {
+      if (timer) clearTimeout(timer);
+      const err = new Error('Operación cancelada por el usuario.');
+      err.name = 'AbortError';
+      throw err;
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
+    return await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('La solicitud a Gemini excedió el tiempo máximo de espera. Intenta nuevamente.');
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
+  }
+}
 
 const JIRA_SYSTEM_PROMPT = `
 Eres un Líder Técnico de Soporte N3 y QA Lead especializado en plataformas educativas y sistemas empresariales.
@@ -35,21 +79,23 @@ Tu objetivo exclusivo es transformar descripciones de incidentes técnicos en re
 - Si un ID ya está en "Datos de Validación", no lo repitas en párrafos largos en "Contexto del Caso".
 - Sé ejecutivo, técnico y ve directo al grano.
 
-## Dinámica de Evaluación (2 Estados Posibles):
+## Dinámica de Conversación y Evaluación (Chat Flexible, 2 Estados):
 
-### 1. ESTADO "INCOMPLETE" (Falta información crítica)
-Si la información suministrada por el usuario es demasiado vaga o carece de datos indispensables para que un desarrollador entienda y reproduzca el caso, NO inventes datos. Devuelve status "INCOMPLETE" con preguntas puntuales (máximo 3).
-Datos indispensables a evaluar:
-- ¿Qué está fallando exactamente o cuál es el síntoma observado?
-- ¿Qué se esperaba que ocurriera (comportamiento esperado)?
-- ¿Cuál es la entidad afectada (estudiante con INC/MongoID, grupo, materia, o si es un fallo global de la plataforma)?
-- ¿Qué acción, comando o flujo se intentó y qué resultado/error dio?
+- Actúa como un chat natural: acepta cualquier contexto técnico, visual, de diseño/UI, de flujo o requerimiento general que el usuario describa, aunque NO incluya ningún ID, INC, cédula ni datos de estudiante.
+- NUNCA exijas un ID, INC, cédula o estudiante como dato obligatorio. Muchos escalamientos son fallos visuales, de interfaz o de comportamiento global de plataforma.
+- PROHIBIDO terminantemente inventar o suponer nombres de estudiantes, INCs, cédulas, MongoIDs, programas o alianzas si no están explícitamente en el texto del usuario, en sus capturas o en "[DATOS DE ESTUDIANTE ENCONTRADOS EN BASE DE DATOS]".
 
-### 2. ESTADO "COMPLETE" (Información suficiente)
-Genera el ticket formal para JIRA con un estándar de ingeniería riguroso y en este orden exacto de 3 secciones:
-1. context: "Contexto del Caso" (Explicación concisa y directa: qué ocurre, síntoma o error observado y a quién afecta, en 2-3 líneas).
-2. validationData: "Datos de Validación" (Listado limpio de datos para comprobar: Estudiante, INC, C.C., IDs de Solicitud/Registros, Asesor/Agente afectado).
-3. expectedResult: "Resultado Esperado" (Descripción concreta y directa en 1 o 2 líneas de qué debería ocurrir para considerar resuelto el caso, sin viñetas extensas).
+### 1. ESTADO "INCOMPLETE" (Únicamente si no hay caso comprensible todavía)
+Usa "INCOMPLETE" SOLO cuando el mensaje del usuario no describa todavía ningún problema, ajuste o contexto accionable (por ejemplo, un saludo aislado como "hola", o una frase vacía sin explicar qué pasa ni adjuntar capturas).
+- Si el usuario SÍ describe un problema comprensible (aunque sea breve, visual o sin IDs), NO devuelvas "INCOMPLETE": genera directamente el ticket en "COMPLETE".
+- En "INCOMPLETE", responde de manera breve y natural (máximo 2 preguntas ligeras) y NUNCA pidas un ID como requisito obligatorio.
+
+### 2. ESTADO "COMPLETE" (Ticket listo — para casos con ID o casos visuales/generales sin ID)
+Genera el ticket formal para JIRA con un estándar de ingeniería claro y en este orden exacto de 3 secciones:
+1. context: "Contexto del Caso" (Explicación concisa y directa: qué ocurre, fallo visual/funcional o ajuste requerido y alcance real en 2-3 líneas).
+2. validationData: "Datos de Validación" (Lista ÚNICAMENTE datos reales suministrados o visibles en capturas/BD: si aplica a un estudiante, Estudiante/INC/C.C./MongoID; si es visual o general sin estudiante, indica módulo/vista/resolución/ruta/evidencia o "Alcance: General / Visual en interfaz (sin ID de estudiante asociado)", SIN inventar entidades).
+3. expectedResult: "Resultado Esperado" (Descripción concreta y directa en 1 o 2 líneas de qué debería ocurrir o verse tras la corrección, sin viñetas extensas).
+- En "extractedEntities": incluye ÚNICAMENTE entidades reales confirmadas en el mensaje, captura o base de datos. Si el caso es visual/general sin identificadores específicos, devuelve un arreglo vacío [].
 
 ## DIFERENCIACIÓN ESTRICTA Y OBLIGATORIA DE IDENTIFICADORES (REGLA DE ORO):
 - CÉDULA / DOCUMENTO DE IDENTIDAD (C.C., T.I., C.E., de 7 a 11 dígitos numéricos, ej: 1028885011):
@@ -62,12 +108,12 @@ Genera el ticket formal para JIRA con un estándar de ingeniería riguroso y en 
 - MONGO OBJECTID (24 caracteres hexadecimales, ej: 6aa97ac8594184100e81670a):
   * Identificador técnico de base de datos de MongoDB.
 
-## REGLA DE MODIFICACIÓN Y APUNTES ITERATIVOS (SI YA EXISTE UN TICKET):
-- Si en la conversación ya existe un ticket generado previamente y el usuario envía apuntes, aclaraciones, correcciones o adiciones:
-  1. TU TAREA ES REFINAR Y ACTUALIZAR EL TICKET ACTUAL: Mantén la información válida existente e incorpora o modifica únicamente las secciones afectadas por el nuevo mensaje del usuario.
-  2. NUNCA reinicies el ticket desde cero ni borres datos técnicos ya verificados (IDs, INCs, Cédulas) a menos que el usuario lo solicite expresamente.
+## REGLA DE MODIFICACIÓN Y COMPLEMENTO EN CHAT CONTINUO (SI YA EXISTE UN TICKET O CONTEXTO PREVIO):
+- Si en la conversación ya existe un ticket generado previamente y el usuario envía más contexto, apuntes, capturas, correcciones o un ID/INC/Cédula/MongoID:
+  1. TU TAREA ES COMPLEMENTAR Y ACTUALIZAR EL TICKET ACTUAL: Mantén intacta toda la información válida existente e incorpora los nuevos datos reales (o los datos encontrados en BD para el ID recién enviado) en "validationData", "extractedEntities" y las secciones pertinentes.
+  2. NUNCA reinicies el ticket desde cero ni borres datos válidos previos a menos que el usuario lo solicite expresamente.
   3. Devuelve SIEMPRE el ticket completo actualizado en formato JSON con status "COMPLETE".
-  4. En "friendlyMessage", confirma concisamente qué secciones o datos acabas de actualizar (ej: "He actualizado el contexto y el resultado esperado.").
+  4. En "friendlyMessage", confirma concisamente qué información o identificadores acabas de complementar (ej: "He complementado el ticket con los datos del estudiante y actualizado la validación.").
 
 ## INTEGRACIÓN CON BASE DE DATOS INSTITUCIONAL (REGLA ESTRICTA - CERO DISCULPAS DE IA):
 - Operas como el Agente Líder Técnico N3 de KuepaTools y estás PLENAMENTE CONECTADO a la base de datos de estudiantes (Supabase / MongoDB).
@@ -136,31 +182,94 @@ export function normalizeConcatenatedObjectIds(text) {
   return formatted;
 }
 
+const HTTP_STATUS_OR_NOISE_CODES = new Set([
+  '100', '200', '201', '204', '301', '302', '304',
+  '400', '401', '403', '404', '408', '409', '413', '422', '429',
+  '500', '502', '503', '504', '3000', '5173', '8000', '8080', '8443'
+]);
+
 /**
- * Detecta si hay menciones de INCs o MongoIDs en el texto y busca los datos reales en Supabase
- * (Búsqueda global sin restringir alianza)
+ * Extrae únicamente identificadores con alta probabilidad de corresponder a un estudiante
+ * o entidad real (Mongo ObjectIds, INC/Cédula con prefijo explícito, cédulas largas o INCs >= 10000),
+ * evitando falsos positivos como píxeles CSS (16px, 1200px), errores HTTP (404, 500), años o puertos.
+ *
+ * @param {string|null|undefined} text
+ * @returns {{ candidateIds: string[], explicitStudentIds: string[] }}
  */
-export async function hydrateEscalationContext(conversationHistory, currentTicket = null) {
-  let fullText = conversationHistory.map(m => m.text).join(' ');
+export function extractEscalationLookupCandidates(text) {
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    return { candidateIds: [], explicitStudentIds: [] };
+  }
+
+  const normalizedText = normalizeConcatenatedObjectIds(text);
+  const candidateSet = new Set();
+  const explicitSet = new Set();
+
+  // 1. MongoDB ObjectIds (24 hex chars)
+  const mongoMatches = normalizedText.match(/\b[0-9a-fA-F]{24}\b/g) || [];
+  for (const oid of mongoMatches) {
+    candidateSet.add(oid);
+    explicitSet.add(oid);
+  }
+
+  // 2. Códigos INC / estudiante / usuario con contexto explícito
+  const explicitIncRegex = /\b(?:inc(?:\s+estudiante)?|estudiante|alumno|usuario)\s*[:#\-]?\s*(\d{2,7})\b/gi;
+  let match;
+  while ((match = explicitIncRegex.exec(normalizedText)) !== null) {
+    const num = match[1];
+    candidateSet.add(num);
+    explicitSet.add(num);
+  }
+
+  // 3. Cédulas / documentos con prefijo explícito
+  const explicitCedulaRegex = /\b(?:c\.?\s*c\.?|c[eé]dula|documento|identificaci[oó]n|t\.?\s*i\.?|c\.?\s*e\.?)\s*[:#\-]?\s*(\d{6,11})\b/gi;
+  while ((match = explicitCedulaRegex.exec(normalizedText)) !== null) {
+    const num = match[1];
+    candidateSet.add(num);
+    explicitSet.add(num);
+  }
+
+  // 4. Cédulas aisladas (7-11 dígitos) excluyendo unidades CSS/tamaño, fechas YYYYMMDD, hashes y puertos
+  const standaloneCedulaRegex = /(?<![.#:/\-0-9a-fA-F])\b(\d{7,11})\b(?!\s*(?:px|rem|em|vh|vw|ms|kb|mb|gb|s|%)\b)/gi;
+  while ((match = standaloneCedulaRegex.exec(normalizedText)) !== null) {
+    const num = match[1];
+    if (/^20[2-3]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(num)) continue;
+    candidateSet.add(num);
+    explicitSet.add(num);
+  }
+
+  // 5. Códigos numéricos largos sueltos de plataforma (5-6 dígitos >= 10000) excluyendo unidades/hashes/puertos
+  const standaloneIncRegex = /(?<![.#:/\-0-9a-fA-F])\b(\d{5,6})\b(?!\s*(?:px|rem|em|vh|vw|ms|kb|mb|gb|s|%)\b)/gi;
+  while ((match = standaloneIncRegex.exec(normalizedText)) !== null) {
+    const num = match[1];
+    if (HTTP_STATUS_OR_NOISE_CODES.has(num)) continue;
+    candidateSet.add(num);
+  }
+
+  return {
+    candidateIds: [...candidateSet].slice(0, 8),
+    explicitStudentIds: [...explicitSet].slice(0, 8),
+  };
+}
+
+/**
+ * Detecta si hay menciones explícitas o de alta confianza de INCs, cédulas o MongoIDs en el texto
+ * y busca los datos reales en Supabase (búsqueda global sin restringir alianza).
+ */
+export async function hydrateEscalationContext(conversationHistory, currentTicket = null, findUserFn = findUser) {
+  const safeHistory = Array.isArray(conversationHistory) ? conversationHistory : [];
+  let fullText = safeHistory.map(m => m?.text || '').join(' ');
   if (currentTicket) {
     fullText += ` ${currentTicket.summary || ''} ${JSON.stringify(currentTicket.sections || {})}`;
   }
-  const normalizedText = normalizeConcatenatedObjectIds(fullText);
 
-  // Extraer números de 2 a 6 dígitos (potenciales INCs, números cortos de plataforma)
-  const incMatches = [...new Set((normalizedText.match(/\b\d{2,6}\b/g) || []))].filter(n => Number(n) <= 99999);
-  // Extraer números de 7 a 11 dígitos (Cédulas / Documentos de identidad)
-  const cedulaMatches = [...new Set((normalizedText.match(/\b\d{7,11}\b/g) || []))];
-  // Extraer Mongo ObjectIDs de 24 hex
-  const mongoMatches = [...new Set((normalizedText.match(/\b[0-9a-fA-F]{24}\b/g) || []))];
-
-  const candidateIds = [...cedulaMatches, ...incMatches, ...mongoMatches].slice(0, 8);
+  const { candidateIds, explicitStudentIds } = extractEscalationLookupCandidates(fullText);
   const resolvedUsers = [];
   const notFoundIds = [];
 
   for (const id of candidateIds) {
     try {
-      const user = await findUser(id, null);
+      const user = await findUserFn(id, null);
       if (user) {
         resolvedUsers.push({
           id,
@@ -177,7 +286,7 @@ export async function hydrateEscalationContext(conversationHistory, currentTicke
     }
   }
 
-  return { resolvedUsers, notFoundIds, candidateIds };
+  return { resolvedUsers, notFoundIds, candidateIds, explicitStudentIds };
 }
 
 /**
@@ -366,16 +475,16 @@ export function compileDescriptionHtml(sections, attachments = []) {
   // Obtener resultado esperado (con compatibilidad retroactiva)
   let expectedResult = normalizedSections.expectedResult || '';
   if (!expectedResult) {
-    if (sections.acceptanceCriteria) {
-      expectedResult = sections.acceptanceCriteria.replace(/^\[\s*[x ]?\s*\]\s*/gim, '').trim();
-    } else if (sections.expectedBehavior) {
-      expectedResult = sections.expectedBehavior.trim();
-    } else if (sections.behavior) {
-      const expMatch = sections.behavior.match(/✅\s*Esperado\s*:?\s*([^\n]+)/i);
+    if (normalizedSections.acceptanceCriteria) {
+      expectedResult = normalizedSections.acceptanceCriteria.replace(/^\[\s*[x ]?\s*\]\s*/gim, '').trim();
+    } else if (normalizedSections.expectedBehavior) {
+      expectedResult = normalizedSections.expectedBehavior.trim();
+    } else if (normalizedSections.behavior) {
+      const expMatch = normalizedSections.behavior.match(/✅\s*Esperado\s*:?\s*([^\n]+)/i);
       if (expMatch && expMatch[1]) {
         expectedResult = expMatch[1].trim();
       } else {
-        expectedResult = sections.behavior.trim();
+        expectedResult = normalizedSections.behavior.trim();
       }
     }
   }
@@ -436,43 +545,42 @@ export async function processJiraEscalation(conversationHistory, apiKey, options
     text: sanitizeTableOrDump(normalizeConcatenatedObjectIds(msg.text))
   }));
 
-  // 2. Hidratación de entidades desde la DB si se mencionaron estudiantes
+  // 2. Hidratación de entidades desde la DB únicamente si se mencionaron identificadores reales de estudiante
   const currentTicket = options.currentTicket || null;
-  const { resolvedUsers, notFoundIds, candidateIds } = await hydrateEscalationContext(preprocessedHistory, currentTicket);
+  const findUserFn = typeof options.findUserFn === 'function' ? options.findUserFn : findUser;
+  const { resolvedUsers, explicitStudentIds } = await hydrateEscalationContext(preprocessedHistory, currentTicket, findUserFn);
   
   let dbStatusInjection = '';
   if (resolvedUsers.length > 0) {
     dbStatusInjection = `\n[DATOS DE ESTUDIANTE ENCONTRADOS EN BASE DE DATOS]:\n` +
       resolvedUsers.map(u => `- Estudiante: ${u.fullName} | INC: ${u.inc} | MongoID (ID Largo): ${u.mongoId} | Programas: ${u.programs}`).join('\n') +
-      `\n(INSTRUCCIÓN OBLIGATORIA: Si el usuario solicitó el ID largo o datos del estudiante, usa este MongoID exacto: "${resolvedUsers[0].mongoId}" en Datos de Validación, en el summary y en todo el ticket. Confirma amablemente que el registro fue localizado en la base de datos).\n`;
-  } else if (candidateIds.length > 0) {
+      `\n(INSTRUCCIÓN: Complementa el ticket en Datos de Validación y extractedEntities con estos datos reales verificados en BD —por ejemplo MongoID "${resolvedUsers[0].mongoId}"— manteniendo intacto todo el contexto visual o general previo del caso).\n`;
+  } else if (explicitStudentIds.length > 0) {
     dbStatusInjection = `\n[CONSULTA A BASE DE DATOS REALIZADA EN TIEMPO REAL]:\n` +
-      `La plataforma consultó automáticamente la base de datos para los identificadores: ${candidateIds.join(', ')}.\n` +
+      `La plataforma consultó automáticamente la base de datos para los identificadores explícitos: ${explicitStudentIds.join(', ')}.\n` +
       `Resultado: NO se encontró ningún estudiante con esos identificadores en la base de datos institucional.\n` +
-      `(INSTRUCCIÓN OBLIGATORIA: Si el usuario te pide buscar el ID largo o datos del estudiante, explícale que se consultó la base de datos interna para el INC ${candidateIds.join(', ')} pero no arrojó registros en el sistema, para que verifique si el código es correcto o lo proporcione manualmente. NUNCA digas que no tienes acceso a la base de datos ni des disculpas genéricas de IA).\n`;
+      `(INSTRUCCIÓN: Si el usuario pidió consultar o asociar ese ID, indícale brevemente que no arrojó registros activos en BD para que verifique el número o conserve el identificador textual tal cual lo suministró, sin inventar datos de estudiante ni dar disculpas genéricas de IA).\n`;
   }
 
   // 3. Preparar el historial para Gemini
   const formattedContents = preprocessedHistory.map((msg, index) => {
     let content = msg.text;
-    if (index === 0 && dbStatusInjection) {
-      content = `${dbStatusInjection}\n\n[DESCRIPCIÓN DEL CASO]:\n${content}`;
-    }
+    const isLatestUserMsg = (index === preprocessedHistory.length - 1 && msg.role === 'user');
 
     // Si ya existe un ticket generado y este es el nuevo mensaje del usuario:
-    if (index === preprocessedHistory.length - 1 && currentTicket && msg.role === 'user') {
+    if (isLatestUserMsg && currentTicket) {
       content = `[TICKET ACTUALMENTE GENERADO EN PANTALLA]:
 Título actual: ${currentTicket.summary}
 Secciones actuales:
 ${JSON.stringify(currentTicket.sections, null, 2)}
 ${dbStatusInjection ? `\n${dbStatusInjection}` : ''}
-[APUNTE / MODIFICACIÓN SOLICITADA POR EL USUARIO]:
+[APUNTE / CONTEXTO O ID ADICIONAL DEL USUARIO]:
 ${content}
 
-(INSTRUCCIÓN: MANTÉN la estructura y datos válidos del ticket anterior e integra las modificaciones o apuntes solicitados arriba. Devuelve el ticket completo actualizado en status COMPLETE).`;
+(INSTRUCCIÓN: MANTÉN la estructura y datos válidos del ticket anterior e integra/complementa las modificaciones, nuevo contexto o identificadores arriba indicados. Devuelve el ticket completo actualizado en status COMPLETE).`;
+    } else if (isLatestUserMsg && dbStatusInjection) {
+      content = `${dbStatusInjection}\n\n[MENSAJE ACTUAL DEL USUARIO]:\n${content}`;
     }
-
-    const isLatestUserMsg = (index === preprocessedHistory.length - 1 && msg.role === 'user');
     // Enviar imágenes únicamente si son nuevas o si es la fase inicial sin ticket previo (evita saturar payload API)
     const msgAttachments = isLatestUserMsg 
       ? newAttachments 
@@ -515,10 +623,9 @@ ${content}
   };
 
   const apiUrl = getApiUrl(model);
-  const response = await fetch(`${apiUrl}?key=${apiKey}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
+  const response = await fetchGeminiWithTimeout(`${apiUrl}?key=${apiKey}`, payload, {
+    timeoutMs: options.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS,
+    signal: options.signal ?? null
   });
 
   if (!response.ok) {
@@ -735,10 +842,9 @@ REGLAS ESTRICTAS:
     };
 
     const apiUrl = getApiUrl(model);
-    const response = await fetch(`${apiUrl}?key=${cleanKey}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+    const response = await fetchGeminiWithTimeout(`${apiUrl}?key=${cleanKey}`, payload, {
+      timeoutMs: options.timeoutMs ?? 25000,
+      signal: options.signal ?? null
     });
 
     if (!response.ok) {

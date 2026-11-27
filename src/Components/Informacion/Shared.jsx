@@ -1,17 +1,18 @@
 import React, { useState } from 'react';
 import { Copy, Check, Search, X, FolderOpen, Database, Briefcase, BookOpen, ChevronLeft, ChevronRight } from 'lucide-react';
 import { toast } from 'react-toastify';
+import { copyTextToClipboard } from '../../services/ticketExportService';
 
 /**
  * Copia texto al portapapeles y despliega notificación toast.
  * @param {string} texto
  * @param {string} [mensaje]
  */
-export const copiarAlPortapapeles = (texto, mensaje = 'Copiado al portapapeles') => {
+export const copiarAlPortapapeles = async (texto, mensaje = 'Copiado al portapapeles') => {
   if (!texto) return;
-  navigator.clipboard.writeText(texto)
-    .then(() => toast.success(mensaje, { autoClose: 1800 }))
-    .catch(() => toast.error('Error al copiar'));
+  const ok = await copyTextToClipboard(String(texto));
+  if (ok) toast.success(mensaje, { autoClose: 1800 });
+  else toast.error('Error al copiar');
 };
 
 /**
@@ -29,14 +30,17 @@ export function CopyChip({
 }) {
   const [copied, setCopied] = useState(false);
 
-  const handleClick = (e) => {
+  const handleClick = async (e) => {
     e.stopPropagation();
     if (!text) return;
-    navigator.clipboard.writeText(String(text)).then(() => {
-      setCopied(true);
-      toast.success(successMessage, { autoClose: 1600 });
-      setTimeout(() => setCopied(false), 1500);
-    });
+    const ok = await copyTextToClipboard(String(text));
+    if (!ok) {
+      toast.error('Error al copiar');
+      return;
+    }
+    setCopied(true);
+    toast.success(successMessage, { autoClose: 1600 });
+    setTimeout(() => setCopied(false), 1500);
   };
 
   return (

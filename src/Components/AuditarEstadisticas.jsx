@@ -8,6 +8,7 @@ import CommandsDisplay from "./CommandsDisplay";
 import AllianceSwitcher from "./ui/AllianceSwitcher";
 import IncAutocomplete from "./ui/IncAutocomplete";
 import { useAppStore } from "../store/useAppStore";
+import { useFormEscapeClear } from "../hooks/useFormEscapeClear";
 import { ALLIANCE_IDS } from "../utils/constants";
 
 function AuditarEstadisticas() {
@@ -42,7 +43,7 @@ function AuditarEstadisticas() {
     if (user && String(user.incremental_user_code) === studentValue) {
       setSecondStudentId(user._id?.$oid || user._id);
     }
-  }, [secondStudentId, alliance, setSecondStudentId]);
+  }, [secondStudentId, alliance, findUser, setSecondStudentId]);
 
   // ── AI Prefill ───────────────────────────────────────────────────────────
   useEffect(() => {
@@ -73,7 +74,7 @@ function AuditarEstadisticas() {
       ];
 
       if (group) {
-        newCommands.push(`magik run:prod audit:subject ["${group}", "${student}"]`);
+        newCommands.push(`magik run:prod audit:subject ["${group}","${student}"]`);
       }
 
       newCommands.push(`magik run:prod audit:compacts["${program}","${student}"]`);
@@ -93,15 +94,7 @@ function AuditarEstadisticas() {
     setSelectedUser(null);
   }, [setSecondStudentId, setSecondProgramId, setGroupId]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        handleClear();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleClear]);
+  useFormEscapeClear(handleClear);
 
   const userPrograms = selectedUser?.programs || [];
   const hasUserPrograms = userPrograms.length > 0 && !manualProgram;

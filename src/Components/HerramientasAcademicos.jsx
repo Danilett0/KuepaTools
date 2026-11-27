@@ -11,7 +11,9 @@ import IncAutocomplete from "./ui/IncAutocomplete";
 import { ALLIANCE_IDS } from "../utils/constants";
 import { useAppStore } from "../store/useAppStore";
 import { useUsuariosCompletos } from "../hooks/useUsuariosCompletos";
+import { useFormEscapeClear } from "../hooks/useFormEscapeClear";
 import { generateAuditGroupSubjectCommand, fetchGroupStructure, fetchStudentsInfo } from "../services/groupAuditService";
+import { copyTextToClipboard } from "../services/ticketExportService";
 
 // ── Utilidad: extrae el ObjectId del grupo académico ─────────────────────────
 function extractGroupId(input) {
@@ -58,9 +60,13 @@ function UndoPublicationCard({ clearToken }) {
     if (clearToken > 0) handleClear();
   }, [clearToken, handleClear]);
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!command) return;
-    navigator.clipboard.writeText(command);
+    const ok = await copyTextToClipboard(command);
+    if (!ok) {
+      toast.error("No se pudo copiar al portapapeles");
+      return;
+    }
     setCopied(true);
     toast.success("Comando copiado al portapapeles");
     setTimeout(() => setCopied(false), 1500);
@@ -311,9 +317,13 @@ function FinalUserCard({ alianza, clearToken }) {
     ? studentIds.map(id => `magik run:prod:force final:user ["${resolvedGroupId}", "${id}"]`).join("\n")
     : "";
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!commands) return;
-    navigator.clipboard.writeText(commands);
+    const ok = await copyTextToClipboard(commands);
+    if (!ok) {
+      toast.error("No se pudo copiar al portapapeles");
+      return;
+    }
     setCopied(true);
     toast.success(studentIds.length > 1 ? "Comandos copiados al portapapeles" : "Comando copiado al portapapeles");
     setTimeout(() => setCopied(false), 1500);
@@ -465,7 +475,11 @@ function FinalUserCard({ alianza, clearToken }) {
                 {studentIds.length > 1 && (
                   <button
                     type="button"
-                    onClick={() => { navigator.clipboard.writeText(cmd); toast.success("Línea copiada"); }}
+                    onClick={async () => {
+                      const ok = await copyTextToClipboard(cmd);
+                      if (ok) toast.success("Línea copiada");
+                      else toast.error("No se pudo copiar al portapapeles");
+                    }}
                     style={{ background: "none", border: "none", color: "var(--on-surface-variant)", cursor: "pointer", padding: "2px", flexShrink: 0 }}
                     title="Copiar esta línea"
                   >
@@ -523,9 +537,13 @@ function ExtractGroupsCard({ clearToken }) {
     if (clearToken > 0) handleClear();
   }, [clearToken, handleClear]);
 
-  const handleCopyAll = () => {
+  const handleCopyAll = async () => {
     if (extractedIds.length === 0) return;
-    navigator.clipboard.writeText(extractedIds.join("\n"));
+    const ok = await copyTextToClipboard(extractedIds.join("\n"));
+    if (!ok) {
+      toast.error("No se pudo copiar al portapapeles");
+      return;
+    }
     setCopiedAll(true);
     toast.success("IDs copiados al portapapeles");
     setTimeout(() => setCopiedAll(false), 1500);
@@ -640,7 +658,11 @@ function ExtractGroupsCard({ clearToken }) {
                 <span style={{ color: "var(--primary)" }}>{id}</span>
                 <button
                   type="button"
-                  onClick={() => { navigator.clipboard.writeText(id); toast.success("ID copiado"); }}
+                  onClick={async () => {
+                    const ok = await copyTextToClipboard(id);
+                    if (ok) toast.success("ID copiado");
+                    else toast.error("No se pudo copiar al portapapeles");
+                  }}
                   style={{ background: "none", border: "none", color: "var(--on-surface-variant)", cursor: "pointer", padding: "2px" }}
                   title="Copiar ID"
                 >
@@ -697,17 +719,20 @@ function StudentGroupsCard({ alianza, clearToken }) {
   useEffect(() => {
     if (!effectiveStudentId) {
       setGroups([]);
+      setLoading(false);
       return;
     }
+
+    let isCancelled = false;
 
     async function fetchGroups() {
       setLoading(true);
       try {
         const { supabase } = await import("../services/supabaseClient");
         let query = supabase
-          .from("academic_groups")
-          .select("mongo_id, name, parent")
-          .contains("students", [effectiveStudentId]);
+          .from("structures")
+          .select("mongo_id, name, parent:parent_id (name, level:pensum_level_id (name))")
+          .contains("users", [effectiveStudentId]);
 
         if (nameFilter.trim()) {
           query = query.ilike("name", `%${nameFilter.trim()}%`);
@@ -715,17 +740,26 @@ function StudentGroupsCard({ alianza, clearToken }) {
 
         const { data, error } = await query;
         if (error) throw error;
-        setGroups(data || []);
+        if (!isCancelled) {
+          setGroups(data || []);
+        }
       } catch (err) {
-        console.error("Error consultando grupos del estudiante:", err);
-        toast.error("Error al consultar grupos en Supabase");
+        if (!isCancelled) {
+          console.error("Error consultando grupos del estudiante:", err);
+          toast.error("Error al consultar grupos en Supabase");
+        }
       } finally {
-        setLoading(false);
+        if (!isCancelled) {
+          setLoading(false);
+        }
       }
     }
 
     const timer = setTimeout(fetchGroups, 300);
-    return () => clearTimeout(timer);
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
   }, [effectiveStudentId, nameFilter]);
 
   const uniqueLevelNames = useMemo(() => Array.from(new Set(
@@ -806,9 +840,13 @@ function StudentGroupsCard({ alianza, clearToken }) {
           {displayedGroups.length > 0 && (
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 const ids = displayedGroups.map(g => g.mongo_id).join("\n");
-                navigator.clipboard.writeText(ids);
+                const ok = await copyTextToClipboard(ids);
+                if (!ok) {
+                  toast.error("No se pudo copiar al portapapeles");
+                  return;
+                }
                 setCopiedAll(true);
                 toast.success("IDs copiados al portapapeles");
                 setTimeout(() => setCopiedAll(false), 1500);
@@ -848,7 +886,7 @@ function StudentGroupsCard({ alianza, clearToken }) {
               El estudiante no tiene grupos asignados que coincidan.
             </span>
           )}
-          {studentId && !loading && displayedGroups.map((g, idx) => (
+          {effectiveStudentId && !loading && displayedGroups.map((g, idx) => (
             <div
               key={idx}
               style={{
@@ -874,7 +912,11 @@ function StudentGroupsCard({ alianza, clearToken }) {
               </div>
               <button
                 type="button"
-                onClick={() => { navigator.clipboard.writeText(g.mongo_id); toast.success("ID copiado"); }}
+                onClick={async () => {
+                  const ok = await copyTextToClipboard(g.mongo_id);
+                  if (ok) toast.success("ID copiado");
+                  else toast.error("No se pudo copiar al portapapeles");
+                }}
                 style={{ background: "none", border: "none", color: "var(--on-surface-variant)", cursor: "pointer", padding: "4px" }}
                 title="Copiar ID"
               >
@@ -977,9 +1019,13 @@ function AuditGroupStudentsCard({ clearToken }) {
     if (clearToken > 0) handleClear();
   }, [clearToken, handleClear]);
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!command) return;
-    navigator.clipboard.writeText(command);
+    const ok = await copyTextToClipboard(command);
+    if (!ok) {
+      toast.error("No se pudo copiar al portapapeles");
+      return;
+    }
     setCopied(true);
     toast.success("Comando copiado al portapapeles");
     setTimeout(() => setCopied(false), 1500);
@@ -1262,15 +1308,7 @@ export function GruposLayout({ activeTab = "herramientas-undo" }) {
     setClearToken(t => t + 1);
   }, []);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        handleGlobalClear();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleGlobalClear]);
+  useFormEscapeClear(handleGlobalClear);
 
   const showAllianceSwitcher = activeTab === "herramientas-final" || activeTab === "herramientas-estudiante";
 

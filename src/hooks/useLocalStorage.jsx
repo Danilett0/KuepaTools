@@ -1,6 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 
-export function useLocalStorage(key, initialValue) {
+export function useLocalStorage(key, initialValue, options = {}) {
+  const serializeRef = useRef(options?.serialize);
+  serializeRef.current = options?.serialize;
+
   const [value, setValue] = useState(() => {
     try {
       const item = window.localStorage.getItem(key);
@@ -13,7 +16,8 @@ export function useLocalStorage(key, initialValue) {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(key, JSON.stringify(value));
+      const toPersist = typeof serializeRef.current === 'function' ? serializeRef.current(value) : value;
+      window.localStorage.setItem(key, JSON.stringify(toPersist));
     } catch (error) {
       console.warn(`Error setting localStorage key "${key}":`, error);
     }

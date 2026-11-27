@@ -3,6 +3,7 @@ import { UserPlus, UserMinus, ClipboardList, Hash, School } from 'lucide-react';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { showError, showSuccess } from '../../services/toastService';
 import CommandsDisplay from '../CommandsDisplay';
+import { useFormEscapeClear } from '../../hooks/useFormEscapeClear';
 
 export default function FormGrupo({ clearToken }) {
   const [groupId, setGroupId] = useLocalStorage('groupId-grupo', '');
@@ -29,11 +30,7 @@ export default function FormGrupo({ clearToken }) {
     if (clearToken > 0) handleClear();
   }, [clearToken]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => { if (e.key === 'Escape') handleClear(); };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleClear]);
+  useFormEscapeClear(handleClear);
 
   const handleStudentIdChange = (index, value) => {
     const updated = [...studentIds];

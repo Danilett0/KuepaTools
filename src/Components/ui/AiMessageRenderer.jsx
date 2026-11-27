@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { extractTableFromText } from '../../utils/tableParser';
+import { copyTextToClipboard } from '../../services/ticketExportService';
 import AiTableBlock from './AiTableBlock';
 
 /**
@@ -24,10 +25,11 @@ import AiTableBlock from './AiTableBlock';
 function CopyCodePill({ value }) {
   const [copied, setCopied] = useState(false);
 
-  const handleCopy = (e) => {
+  const handleCopy = async (e) => {
     e.stopPropagation();
     if (!value) return;
-    navigator.clipboard.writeText(value);
+    const ok = await copyTextToClipboard(value);
+    if (!ok) { toast.error('No se pudo copiar'); return; }
     setCopied(true);
     toast.success(`Copiado: ${value}`, { autoClose: 2000 });
     setTimeout(() => setCopied(false), 2000);
@@ -415,9 +417,10 @@ function parseMessageToBlocks(text = '') {
 function CatalogListBlock({ items = [], onOptionSelect = null }) {
   const [copiedAll, setCopiedAll] = useState(false);
 
-  const handleCopyAll = () => {
+  const handleCopyAll = async () => {
     const text = items.map(it => `• ${it.key}: ${it.value}`).join('\n');
-    navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(text);
+    if (!ok) { toast.error('No se pudo copiar la lista'); return; }
     setCopiedAll(true);
     toast.success(`Copiados ${items.length} elementos al portapapeles ✨`);
     setTimeout(() => setCopiedAll(false), 2000);

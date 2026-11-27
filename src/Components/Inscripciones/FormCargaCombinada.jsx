@@ -3,6 +3,7 @@ import { UserPlus, UserMinus, Shuffle } from 'lucide-react';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
 import { showError, showSuccess } from '../../services/toastService';
 import CommandsDisplay from '../CommandsDisplay';
+import { useFormEscapeClear } from '../../hooks/useFormEscapeClear';
 
 function parseIds(text) {
   if (!text || text.trim() === '') return [];
@@ -39,11 +40,7 @@ export default function FormCargaCombinada({ clearToken }) {
     setTxareaEspecGroups('');
   }, [setTxareaEspecStudents, setTxareaEspecGroups]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => { if (e.key === 'Escape') handleClear(); };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleClear]);
+  useFormEscapeClear(handleClear);
 
   // Respond to clearToken from parent tab bar
   useEffect(() => {

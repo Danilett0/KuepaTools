@@ -15,6 +15,7 @@ import AccionesRapidas from './AccionesRapidas';
 import HubVacio from './HubVacio';
 import Student360Loader from './Student360Loader';
 import { fetchStudent360Data, generate360Commands, formatIdsForClipboard } from '../../services/student360Service';
+import { copyTextToClipboard } from '../../services/ticketExportService';
 
 export default function Estudiante360() {
   const [alianza, setAlianza] = useLocalStorage('estudiante360-alianza', 'na');
@@ -32,6 +33,11 @@ export default function Estudiante360() {
   const lastLoadedKeyRef = useRef(
     studentData ? `${(studentInput || '').trim()}:${allianceId}` : ''
   );
+  const latestRequestIdRef = useRef(0);
+  const studentDataRef = useRef(studentData);
+  const selectedProgramIdRef = useRef(selectedProgramId);
+  studentDataRef.current = studentData;
+  selectedProgramIdRef.current = selectedProgramId;
   const { estados: estadosData } = useCatalogos();
 
   const statusOptions = useMemo(() => {
@@ -79,24 +85,29 @@ export default function Estudiante360() {
     async (identifier, force = false) => {
       const trimmed = (identifier || '').trim();
       if (!trimmed) {
+        latestRequestIdRef.current += 1;
         setStudentData(null);
         setSelectedProgramId('');
         setSelectedGroupIds([]);
         setGeneratedCommands([]);
+        setLoading(false);
         lastLoadedKeyRef.current = '';
         return;
       }
 
       const requestKey = `${trimmed}:${allianceId}`;
-      if (!force && lastLoadedKeyRef.current === requestKey && studentData) {
+      if (!force && lastLoadedKeyRef.current === requestKey && studentDataRef.current) {
         return;
       }
 
+      const requestId = ++latestRequestIdRef.current;
       setLoading(true);
       setGeneratedCommands([]);
       setSelectedGroupIds([]);
       try {
         const data = await fetchStudent360Data(trimmed, allianceId);
+        if (requestId !== latestRequestIdRef.current) return;
+
         if (!data) {
           toast.warning('No se encontró el estudiante en la alianza seleccionada.');
           setStudentData(null);
@@ -111,7 +122,7 @@ export default function Estudiante360() {
           setGeneratedCommands([]);
           // Auto-seleccionar el programa si sigue existiendo o asignar el primero
           if (data.programs.length > 0) {
-            const hasExisting = data.programs.some((p) => p.programId === selectedProgramId);
+            const hasExisting = data.programs.some((p) => p.programId === selectedProgramIdRef.current);
             if (!hasExisting) {
               setSelectedProgramId(data.programs[0].programId);
             }
@@ -120,6 +131,7 @@ export default function Estudiante360() {
           }
         }
       } catch (err) {
+        if (requestId !== latestRequestIdRef.current) return;
         console.error('Error cargando estudiante 360:', err);
         toast.error(`Error al consultar estudiante: ${err.message}`);
         setStudentData(null);
@@ -127,10 +139,12 @@ export default function Estudiante360() {
         setGeneratedCommands([]);
         lastLoadedKeyRef.current = '';
       } finally {
-        setLoading(false);
+        if (requestId === latestRequestIdRef.current) {
+          setLoading(false);
+        }
       }
     },
-    [allianceId, studentData, selectedProgramId, setStudentData, setSelectedProgramId]
+    [allianceId, setStudentData, setSelectedProgramId]
   );
 
   const isFirstMountRef = useRef(true);
@@ -184,10 +198,12 @@ export default function Estudiante360() {
   }, [aiPrefilledData, loadStudent, setAiPrefilledData, setStudentInput]);
 
   const handleClear = useCallback(() => {
+    latestRequestIdRef.current += 1;
     if (typingDebounceRef.current) {
       clearTimeout(typingDebounceRef.current);
       typingDebounceRef.current = null;
     }
+    setLoading(false);
     setStudentInput('');
     setStudentData(null);
     setSelectedProgramId('');
@@ -296,7 +312,7 @@ export default function Estudiante360() {
   }, []);
 
   // Manejo centralizado de acciones rápidas
-  const handleAction = (actionType, extraParams = {}) => {
+  const handleAction = async (actionType, extraParams = {}) => {
     if (actionType === 'copy_group_ids') {
       const idsToCopy = extraParams.groupIds || selectedGroupIds || [];
       if (idsToCopy.length === 0) {
@@ -304,9 +320,12 @@ export default function Estudiante360() {
         return;
       }
       const text = formatIdsForClipboard(idsToCopy);
-      navigator.clipboard.writeText(text).then(() => {
+      const ok = await copyTextToClipboard(text);
+      if (ok) {
         toast.success(`${idsToCopy.length} ID${idsToCopy.length !== 1 ? 's' : ''} copiado${idsToCopy.length !== 1 ? 's' : ''} al portapapeles`);
-      });
+      } else {
+        toast.error('No se pudieron copiar los IDs');
+      }
       return;
     }
 

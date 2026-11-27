@@ -3,7 +3,7 @@ import { findUser, findUsersByIncList, findUsersByMongoIds } from './usuariosSer
 import { supabase } from './supabaseClient.js';
 import { ALLIANCE_IDS } from '../utils/constants.js';
 import { generateCommandsFromActions } from '../agent/skills/index.js';
-import { hydrateStudents, extractObjectIDs, resolveProgramNames } from './studentHydrator.js';
+import { hydrateStudents, extractINCs, extractObjectIDs, resolveProgramNames } from './studentHydrator.js';
 import { extractMultipleSisUrls, extractAcademicGroupUrls } from '../utils/academicTerms.js';
 import { fetchGroupStructure } from './groupAuditService.js';
 export const DEFAULT_TICKET_CLOSINGS = [
@@ -32,7 +32,8 @@ export class AgentOrchestrator {
 
   // Utilidad para normalizar textos sin acentos
   normalizeStr(str) {
-    return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    if (str === null || str === undefined) return '';
+    return String(str).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   }
 
   // Lematización morfológica y normalización de raíces académicas
@@ -231,11 +232,10 @@ export class AgentOrchestrator {
       if (isInc) {
         uncachedIncs.add(parseInt(sId, 10));
       } else if (isMongoId) {
-        const needsProgramAutoFill = !action.program_id && 
-          (action.action_type === 'audit_statistics' || action.action_type === 'change_status' || action.action_type === 'undo_program' || action.action_type === 'fix_deliverable');
-        if (needsProgramAutoFill) {
-          uncachedMongoIds.add(sId);
-        }
+        // Siempre pre-cargar al caché para que generateTicketResponse tenga el nombre del estudiante.
+        // Para acciones que no requieren program_id (enroll_user, remove_user) esto evita
+        // que el ticket de respuesta quede con "Estudiante" en lugar del nombre real.
+        uncachedMongoIds.add(sId);
       }
     }
 
@@ -460,8 +460,18 @@ export class AgentOrchestrator {
             const normalizedText = this.normalizeStr(userText);
 
             // 1. Soporte para selección por número u ordinal ("1", "el 1", "primero", "el primero", "2", "el 2", "segundo")
-            const ordinalMatch = normalizedText.match(/\b(?:el\s+)?(1|2|3|4|5|primer[oa]?|segund[oa]|tercer[oa]?|cuart[oa]|quint[oa])\b/);
-            if (ordinalMatch) {
+            // Evita falsos positivos con números en contextos académicos ("grupo 1", "nota 3", "módulo 2", "del 1 al 5")
+            const trimmedNorm = normalizedText.trim();
+            const standaloneDigitMatch = trimmedNorm.match(/^(?:el\s+|la\s+|opci[oó]n\s+|programa\s+|n[uú]mero\s+|#)?([1-5])\.?$/);
+            const explicitPhraseDigitMatch = !standaloneDigitMatch && normalizedText.match(/(?:^|\s)(?:opci[oó]n|programa|n[uú]mero|#)\s*([1-5])\b|\b(?:el|la)\s+([1-5])\b(?!\s*(?:al|a|de|-)\b)/);
+            const ordinalWordMatch = normalizedText.match(/(?<!\b(?:grupo|nota|modulo|nivel|ciclo|cuatrimestre|semestre|intento)\s+)\b(primer[oa]?|segund[oa]|tercer[oa]?|cuart[oa]|quint[oa])\b/);
+            const selectedOrdToken =
+              standaloneDigitMatch?.[1] ||
+              explicitPhraseDigitMatch?.[1] ||
+              explicitPhraseDigitMatch?.[2] ||
+              ordinalWordMatch?.[1];
+
+            if (selectedOrdToken) {
               const ordMap = { 
                 '1': 0, 'primero': 0, 'primera': 0, 'primer': 0,
                 '2': 1, 'segundo': 1, 'segunda': 1,
@@ -469,7 +479,7 @@ export class AgentOrchestrator {
                 '4': 3, 'cuarto': 3, 'cuarta': 3,
                 '5': 4, 'quinto': 4, 'quinta': 4
               };
-              const targetIdx = ordMap[ordinalMatch[1]];
+              const targetIdx = ordMap[selectedOrdToken];
               if (targetIdx !== undefined && targetIdx < progsWithNames.length) {
                 matchedProg = progsWithNames[targetIdx];
               }
@@ -965,6 +975,32 @@ export class AgentOrchestrator {
   }
 
   /**
+   * Resuelve el usuario cacheado más reciente mencionado en el mensaje actual o historial.
+   */
+  findMostRecentCachedUser(userText, chatHistory = [], predicate = () => true) {
+    const textsToScan = [
+      userText,
+      ...chatHistory
+        .filter(m => m.role === 'user' && !m.isHidden && m.text)
+        .map(m => m.text)
+        .reverse()
+    ];
+
+    for (const txt of textsToScan) {
+      if (!txt || typeof txt !== 'string') continue;
+      const identifiers = [...extractObjectIDs(txt), ...extractINCs(txt)];
+      for (let i = identifiers.length - 1; i >= 0; i--) {
+        const user = this.userCache.get(String(identifiers[i]));
+        if (user && predicate(user)) {
+          return user;
+        }
+      }
+    }
+
+    return Array.from(this.userCache.values()).find(u => u && predicate(u)) || null;
+  }
+
+  /**
    * Método principal para procesar un mensaje del usuario.
    */
   async processMessage(userText, chatHistory, onThinkingStateChange) {
@@ -988,7 +1024,7 @@ export class AgentOrchestrator {
     const isAskingForPrograms = /^(?:¿?\s*(?:qu[eé]\s+programas?\s+tiene|dime\s+cu[aá]les\s+son|cu[aá]les\s+son(?:\s+sus\s+programas)?|qu[eé]\s+programas?\s+est[aá]n\s+registrados|cu[aá]les\s+programas\s+tiene|qu[eé]\s+programas\s+hay|cu[aá]les\s+son\?|dime\s+los\s+programas))\b/i.test(trimmedUserText);
 
     if (isAskingForPrograms) {
-      const candidateUser = Array.from(this.userCache.values()).find(u => u && u.programs && u.programs.length > 0);
+      const candidateUser = this.findMostRecentCachedUser(userText, chatHistory, u => u.programs && u.programs.length > 0);
       if (candidateUser) {
         const rawProgs = candidateUser.programs.map(p => {
           const id = p.structure?.$oid || p.structure || (typeof p === 'string' ? p : null);
@@ -1028,7 +1064,7 @@ export class AgentOrchestrator {
     const isAskingForEmail = /(?:(?:cu[aá]l|dime|qu[eé]|dame|sabes|ver)\s+(?:es\s+)?(?:el\s+)?(?:correo|email)|correo\s+del\s+estudiante|email\s+del\s+estudiante|su\s+correo|su\s+email)/i.test(trimmedUserText);
 
     if (isAskingForEmail) {
-      const candidateUser = Array.from(this.userCache.values()).find(u => u && (u.profile?.email || u.email));
+      const candidateUser = this.findMostRecentCachedUser(userText, chatHistory, u => Boolean(u.profile?.email || u.email));
       if (candidateUser) {
         const studentName = candidateUser.profile?.full_name || candidateUser.full_name || 'El estudiante';
         const email = candidateUser.profile?.email || candidateUser.email || 'No registrado';

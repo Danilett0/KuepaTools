@@ -29,14 +29,18 @@ export function extractINCs(text) {
   // Primero, eliminamos los ObjectIDs para no confundir dígitos dentro de ellos
   const textWithoutObjectIds = cleanedText.replace(/\b[a-f0-9]{24}\b/gi, '___OID___');
   
-  // Buscamos secuencias de dígitos de 3-7 caracteres (mínimo 3 para evitar "1", "2", "10")
-  const matches = textWithoutObjectIds.match(/\b\d{3,7}\b/g) || [];
+  // Buscamos secuencias de dígitos de 1-7 caracteres para capturar INCs cortos y largos.
+  // Se excluyen números de 1-2 dígitos que sean respuestas de selección ("1", "2", "el 3")
+  // para evitar falsos positivos en mensajes de desambiguación.
+  const matches = textWithoutObjectIds.match(/\b\d{1,7}\b/g) || [];
   
-  // Filtrar falsos positivos comunes (años, etc.)
+  // Filtrar falsos positivos comunes
   const filtered = matches.filter(n => {
-    const num = parseInt(n);
-    // Excluir años comunes (2020-2030)
-    if (num >= 2020 && num <= 2030) return false;
+    const num = parseInt(n, 10);
+    // Excluir números de 1-2 dígitos (respuestas de selección, opciones de menú)
+    if (n.length <= 2) return false;
+    // Excluir años comunes (2020-2035)
+    if (num >= 2020 && num <= 2035) return false;
     return true;
   });
   

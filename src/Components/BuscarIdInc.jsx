@@ -6,6 +6,8 @@ import { useUsuariosCompletos } from '../hooks/useUsuariosCompletos';
 import AllianceSwitcher from './ui/AllianceSwitcher';
 import { ALLIANCE_IDS } from '../utils/constants';
 import { useAppStore } from '../store/useAppStore';
+import { useFormEscapeClear } from '../hooks/useFormEscapeClear';
+import { copyTextToClipboard } from '../services/ticketExportService';
 
 const ALLIANCE_ID = {
   na: ALLIANCE_IDS.na,
@@ -74,11 +76,12 @@ export default function BuscarIdInc() {
   const foundCount = resultado.filter(r => r.found).length;
   const totalCount = resultado.length;
 
-  const copiarAlPortapapeles = () => {
+  const copiarAlPortapapeles = async () => {
     if (!resultado.length) return;
     const text = resultado.map(r => r.found ? r.id : 'no encontrado').join('\n');
-    navigator.clipboard.writeText(text);
-    toast.success(`${foundCount} ID${foundCount !== 1 ? 's' : ''} copiado${foundCount !== 1 ? 's' : ''}`);
+    const ok = await copyTextToClipboard(text);
+    if (ok) toast.success(`${foundCount} ID${foundCount !== 1 ? 's' : ''} copiado${foundCount !== 1 ? 's' : ''}`);
+    else toast.error('No se pudieron copiar los IDs');
   };
 
   const handleClear = useCallback(() => {
@@ -86,15 +89,7 @@ export default function BuscarIdInc() {
     setResultado([]);
   }, [setIncText]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        handleClear();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleClear]);
+  useFormEscapeClear(handleClear);
 
   return (
     <div
@@ -362,9 +357,10 @@ export default function BuscarIdInc() {
                       {r.found ? (
                         <button
                           type="button"
-                          onClick={() => {
-                            navigator.clipboard.writeText(r.id);
-                            toast.success('ID copiado');
+                          onClick={async () => {
+                            const ok = await copyTextToClipboard(r.id);
+                            if (ok) toast.success('ID copiado');
+                            else toast.error('No se pudo copiar el ID');
                           }}
                           title="Copiar este ID"
                           style={{

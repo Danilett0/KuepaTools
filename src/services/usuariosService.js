@@ -9,6 +9,21 @@ import { supabase } from './supabaseClient.js';
 const USER_FIELDS = 'mongo_id, alliance_id, incremental_user_code, full_name, email, phone, programs';
 
 /**
+ * Strips PostgREST filter delimiters and wildcards from free-text search terms
+ * to prevent malformed or injected `.or()` / `.ilike()` expressions.
+ *
+ * @param {string} rawTerm
+ * @returns {string}
+ */
+export function sanitizePostgrestTerm(rawTerm) {
+  if (!rawTerm || typeof rawTerm !== 'string') return '';
+  return rawTerm
+    .replace(/[,()*%\\%_]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
  * Normalize a raw Supabase user row into the MongoDB-like shape
  * used across the rest of the project.
  */
@@ -89,7 +104,8 @@ export async function findUser(value, alianzaId) {
 
   const promise = (async () => {
     const incNum = Number(trimmed);
-    const isInc  = !isNaN(incNum) && trimmed.length <= 6 && incNum <= 100000;
+    // Permite cualquier INC numérico de hasta 7 dígitos sin límite superior de valor
+    const isInc  = !isNaN(incNum) && Number.isInteger(incNum) && incNum > 0 && trimmed.length <= 7;
     const isMongo = /^[a-f0-9]{24}$/i.test(trimmed);
 
     let query = supabase.from('users').select(USER_FIELDS).limit(1);
@@ -113,13 +129,16 @@ export async function findUser(value, alianzaId) {
 
     // Fallback para Cédula: consultar si la cédula está contenida en el email
     if (!isInc && !isMongo && trimmed.length >= 6) {
-      let emailQuery = supabase.from('users').select(USER_FIELDS).limit(1);
-      if (alianzaId) {
-        emailQuery = emailQuery.eq('alliance_id', alianzaId);
+      const safeEmailFragment = sanitizePostgrestTerm(trimmed);
+      if (safeEmailFragment) {
+        let emailQuery = supabase.from('users').select(USER_FIELDS).limit(1);
+        if (alianzaId) {
+          emailQuery = emailQuery.eq('alliance_id', alianzaId);
+        }
+        emailQuery = emailQuery.ilike('email', `%${safeEmailFragment}%`);
+        const { data: emailData } = await emailQuery;
+        if (emailData && emailData.length) return normalizeUser(emailData[0]);
       }
-      emailQuery = emailQuery.ilike('email', `%${trimmed}%`);
-      const { data: emailData } = await emailQuery;
-      if (emailData && emailData.length) return normalizeUser(emailData[0]);
     }
 
     return null;
@@ -210,24 +229,21 @@ export async function listUsuariosPaginados(alianzaId, searchTerm = '', page = 0
     query = query.eq('alliance_id', alianzaId);
   }
 
-  const rawTerm = searchTerm.trim();
-  if (rawTerm) {
-    const term = rawTerm.replace(/[,()]/g, ' ').trim();
-    if (term) {
-      const isMongoId = /^[a-f0-9]{24}$/i.test(term);
-      const isNumericSafe = /^\d{1,9}$/.test(term); // safe for 32-bit integer columns
+  const term = sanitizePostgrestTerm(searchTerm);
+  if (term) {
+    const isMongoId = /^[a-f0-9]{24}$/i.test(term);
+    const isNumericSafe = /^\d{1,9}$/.test(term); // safe for 32-bit integer columns
 
-      if (isMongoId) {
-        // Exact ObjectId match or fallback to text fields
-        query = query.or(`mongo_id.eq.${term},full_name.ilike.%${term}%,email.ilike.%${term}%`);
-      } else if (isNumericSafe) {
-        const num = parseInt(term, 10);
-        // Matches exact INC code, internal Postgres ID, phone, email, full_name, or partial mongo_id
-        query = query.or(`incremental_user_code.eq.${num},id.eq.${num},phone.ilike.%${term}%,email.ilike.%${term}%,full_name.ilike.%${term}%`);
-      } else {
-        // Phone numbers > 9 digits, alphanumeric text, emails, names, partial mongo IDs
-        query = query.or(`full_name.ilike.%${term}%,email.ilike.%${term}%,phone.ilike.%${term}%,mongo_id.ilike.%${term}%`);
-      }
+    if (isMongoId) {
+      // Exact ObjectId match or fallback to text fields
+      query = query.or(`mongo_id.eq.${term},full_name.ilike.%${term}%,email.ilike.%${term}%`);
+    } else if (isNumericSafe) {
+      const num = parseInt(term, 10);
+      // Matches exact INC code, internal Postgres ID, phone, email, full_name, or partial mongo_id
+      query = query.or(`incremental_user_code.eq.${num},id.eq.${num},phone.ilike.%${term}%,email.ilike.%${term}%,full_name.ilike.%${term}%`);
+    } else {
+      // Phone numbers > 9 digits, alphanumeric text, emails, names, partial mongo IDs
+      query = query.or(`full_name.ilike.%${term}%,email.ilike.%${term}%,phone.ilike.%${term}%,mongo_id.ilike.%${term}%`);
     }
   }
 

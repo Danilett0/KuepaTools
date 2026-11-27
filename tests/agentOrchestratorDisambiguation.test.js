@@ -344,4 +344,75 @@ describe('AgentOrchestrator — Multiple Programs Disambiguation & Ordinal Suppo
       }
     );
   });
+
+  test('normalizeStr y resolveStateMatch manejan null/undefined en estados sin lanzar TypeError', () => {
+    assert.equal(orchestrator.normalizeStr(null), '');
+    assert.equal(orchestrator.normalizeStr(undefined), '');
+
+    const statesWithNull = [
+      { mongo_id: 'status_null', name: null },
+      { mongo_id: 'status_ok', name: 'Activo' }
+    ];
+    const matched = orchestrator.resolveStateMatch('activo', statesWithNull);
+    assert.ok(matched !== null);
+    assert.equal(matched.mongo_id, 'status_ok');
+  });
+
+  test('no auto-selecciona programa por números embebidos en contexto académico ("grupo 1", "nota 3", "del 1 al 5")', async () => {
+    const localOrch = new AgentOrchestrator('fake-key', 'na');
+    localOrch.userCache.set('69702880e569501d6d9d3f5b', mockUserWithTwoPrograms);
+    localOrch.estadosCache = [{ mongo_id: '111', name: 'Regular' }];
+
+    const action = {
+      action_type: 'change_status',
+      student_id: '69702880e569501d6d9d3f5b',
+      status_name: 'Regular'
+    };
+
+    for (const phrase of ['en grupo 1', 'revisar nota 3', 'del 1 al 5 por favor', 'módulo 2']) {
+      await assert.rejects(
+        async () => localOrch.resolveMagicVariables(action, [], phrase),
+        (err) => err.message.startsWith('INCOMPLETE:') && /múltiples programas/i.test(err.message)
+      );
+    }
+  });
+
+  test('processMessage usa el estudiante más reciente de la conversación al consultar programas o correo', async () => {
+    const localOrch = new AgentOrchestrator('fake-key', 'na');
+    const userA = {
+      _id: { $oid: 'aaaaaaaaaaaaaaaaaaaaaaaa' },
+      incremental_user_code: 11111,
+      profile: { full_name: 'Estudiante Primero', email: 'primero@kuepa.com' },
+      programs: [{ structure: { $oid: '6ab19bc9893449125c48a291' }, name: 'Programa Primero' }]
+    };
+    const userB = {
+      _id: { $oid: 'bbbbbbbbbbbbbbbbbbbbbbbb' },
+      incremental_user_code: 22222,
+      profile: { full_name: 'Estudiante Segundo', email: 'segundo@kuepa.com' },
+      programs: [{ structure: { $oid: '6ab19bf5893449125c48a84d' }, name: 'Programa Segundo' }]
+    };
+
+    localOrch.userCache.set('11111', userA);
+    localOrch.userCache.set('aaaaaaaaaaaaaaaaaaaaaaaa', userA);
+    localOrch.userCache.set('22222', userB);
+    localOrch.userCache.set('bbbbbbbbbbbbbbbbbbbbbbbb', userB);
+
+    const history = [
+      { id: '1', role: 'user', text: 'revisar al estudiante 11111' },
+      { id: '2', role: 'ai', text: 'Listo.' },
+      { id: '3', role: 'user', text: 'ahora revisa al estudiante 22222' },
+      { id: '4', role: 'ai', text: 'Tiene múltiples programas.' }
+    ];
+
+    const progRes = await localOrch.processMessage('¿qué programas tiene?', history, () => {});
+    assert.equal(progRes.type, 'INFO');
+    assert.match(progRes.message, /Estudiante Segundo/);
+    assert.match(progRes.message, /Programa Segundo/);
+    assert.equal(progRes.message.includes('Programa Primero'), false);
+
+    const emailRes = await localOrch.processMessage('¿cuál es su correo?', history, () => {});
+    assert.equal(emailRes.type, 'INFO');
+    assert.match(emailRes.message, /segundo@kuepa\.com/);
+    assert.equal(emailRes.message.includes('primero@kuepa.com'), false);
+  });
 });

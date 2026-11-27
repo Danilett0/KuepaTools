@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import { listUsuariosPaginados } from '../services/usuariosService';
 import { toast } from 'react-toastify';
 import { ALLIANCE_IDS } from '../utils/constants';
@@ -33,13 +33,15 @@ export const useUsuariosSearch = (pageSize = 10) => {
       const result = await listUsuariosPaginados(allianceId, debouncedSearchTerm, usuariosPagina, pageSize);
       return result;
     },
-    keepPreviousData: true, // Mantiene los datos viejos visibles mientras carga la nueva página/búsqueda
+    placeholderData: keepPreviousData, // Mantiene los datos viejos visibles mientras carga la nueva página/búsqueda
     staleTime: 60 * 1000, // 1 minuto de frescura
   });
 
-  if (error) {
-    toast.error('Error cargando usuarios: ' + error.message);
-  }
+  useEffect(() => {
+    if (error) {
+      toast.error('Error cargando usuarios: ' + error.message);
+    }
+  }, [error]);
 
   return {
     searchTerm,

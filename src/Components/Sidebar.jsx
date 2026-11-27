@@ -2,6 +2,72 @@ import { Info, LogOut, Database, Ticket } from "lucide-react";
 import { motion } from "framer-motion";
 import ClearStorageModal from "./ui/ClearStorageModal.jsx";
 import { useAppStore } from "../store/useAppStore.js";
+import { isSidebarItemActive } from "../utils/routeGuard.js";
+
+function ActivePill() {
+  return (
+    <motion.div
+      layoutId="sidebar-active-indicator"
+      initial={false}
+      transition={{ type: "spring", stiffness: 380, damping: 32 }}
+      style={{
+        position: "absolute",
+        inset: 0,
+        borderRadius: "10px",
+        background: "linear-gradient(135deg, rgba(18,163,131,0.14) 0%, rgba(18,163,131,0.06) 100%)",
+        borderLeft: "2.5px solid var(--primary)",
+        boxShadow: "inset 0 0 24px rgba(18,163,131,0.06)",
+        zIndex: 0,
+      }}
+    />
+  );
+}
+
+function NavItem({ item, activeComponent, expandedMenu, setActiveComponent, setExpandedMenu }) {
+  const Icon = item.icon;
+  const isActive = isSidebarItemActive(item.id, activeComponent);
+
+  return (
+    <div
+      className={`sidebar-item ${isActive ? 'active' : ''}`}
+      onClick={() => {
+        if (item.subItems) {
+          const isExpanded = expandedMenu === item.id;
+          setExpandedMenu(isExpanded ? null : item.id);
+          if (!isExpanded && (typeof activeComponent !== 'string' || !activeComponent.startsWith(item.id))) {
+            setActiveComponent(item.subItems[0].id);
+          }
+        } else {
+          setActiveComponent(item.id);
+          setExpandedMenu(null);
+        }
+      }}
+    >
+      {isActive && <ActivePill />}
+      <span className="sidebar-item-icon" style={{ position: 'relative', zIndex: 1 }}>
+        <Icon size={17} />
+      </span>
+      <span style={{ position: 'relative', zIndex: 1, flex: 1 }}>{item.label}</span>
+    </div>
+  );
+}
+
+function FooterItem({ id, activeComponent, icon: Icon, label, color, onClick }) {
+  const isActive = activeComponent === id;
+  return (
+    <div
+      className={`sidebar-item ${isActive ? 'active' : ''}`}
+      style={color ? { color } : {}}
+      onClick={onClick}
+    >
+      {isActive && !color && <ActivePill />}
+      <span className="sidebar-item-icon" style={{ position: 'relative', zIndex: 1 }}>
+        <Icon size={17} />
+      </span>
+      <span style={{ position: 'relative', zIndex: 1, flex: 1 }}>{label}</span>
+    </div>
+  );
+}
 
 /**
  * Sidebar
@@ -26,82 +92,7 @@ export default function Sidebar({ onConfirmClear, navItems }) {
     setExpandedMenu(null);
   };
 
-  const isGrupos        = (id) => typeof id === 'string' && id.startsWith('herramientas');
-  const isInscripciones = (id) => typeof id === 'string' && id.startsWith('inscripciones');
-
-  const getIsActive = (item) =>
-    activeComponent === item.id ||
-    (isGrupos(item.id)        && isGrupos(activeComponent)) ||
-    (isInscripciones(item.id) && isInscripciones(activeComponent)) ||
-    activeComponent.startsWith(item.id);
-
   const is360Active = activeComponent === 'estudiante-360';
-
-  /* ─── Shared active-bg pill ─────────────────────────────────────────── */
-  const ActivePill = () => (
-    <motion.div
-      layoutId="sidebar-active-indicator"
-      initial={false}
-      transition={{ type: "spring", stiffness: 380, damping: 32 }}
-      style={{
-        position: "absolute",
-        inset: 0,
-        borderRadius: "10px",
-        background: "linear-gradient(135deg, rgba(18,163,131,0.14) 0%, rgba(18,163,131,0.06) 100%)",
-        borderLeft: "2.5px solid var(--primary)",
-        boxShadow: "inset 0 0 24px rgba(18,163,131,0.06)",
-        zIndex: 0,
-      }}
-    />
-  );
-
-  /* ─── Reusable nav item ─────────────────────────────────────────────── */
-  const NavItem = ({ item }) => {
-    const Icon     = item.icon;
-    const isActive = getIsActive(item);
-
-    return (
-      <div
-        className={`sidebar-item ${isActive ? 'active' : ''}`}
-        onClick={() => {
-          if (item.subItems) {
-            const isExpanded = expandedMenu === item.id;
-            setExpandedMenu(isExpanded ? null : item.id);
-            if (!isExpanded && !activeComponent.startsWith(item.id)) {
-              setActiveComponent(item.subItems[0].id);
-            }
-          } else {
-            setActiveComponent(item.id);
-            setExpandedMenu(null);
-          }
-        }}
-      >
-        {isActive && <ActivePill />}
-        <span className="sidebar-item-icon" style={{ position: 'relative', zIndex: 1 }}>
-          <Icon size={17} />
-        </span>
-        <span style={{ position: 'relative', zIndex: 1, flex: 1 }}>{item.label}</span>
-      </div>
-    );
-  };
-
-  /* ─── Bottom items (reused pattern) ───────────────────────────────── */
-  const FooterItem = ({ id, icon: Icon, label, color, onClick }) => {
-    const isActive = activeComponent === id;
-    return (
-      <div
-        className={`sidebar-item ${isActive ? 'active' : ''}`}
-        style={color ? { color } : {}}
-        onClick={onClick}
-      >
-        {isActive && !color && <ActivePill />}
-        <span className="sidebar-item-icon" style={{ position: 'relative', zIndex: 1 }}>
-          <Icon size={17} />
-        </span>
-        <span style={{ position: 'relative', zIndex: 1, flex: 1 }}>{label}</span>
-      </div>
-    );
-  };
 
   return (
     <>
@@ -155,7 +146,14 @@ export default function Sidebar({ onConfirmClear, navItems }) {
         <p className="sidebar-section-label">Herramientas</p>
         <nav className="sidebar-menu">
           {navItems.map((item) => (
-            <NavItem key={item.id} item={item} />
+            <NavItem
+              key={item.id}
+              item={item}
+              activeComponent={activeComponent}
+              expandedMenu={expandedMenu}
+              setActiveComponent={setActiveComponent}
+              setExpandedMenu={setExpandedMenu}
+            />
           ))}
         </nav>
 
@@ -165,12 +163,14 @@ export default function Sidebar({ onConfirmClear, navItems }) {
             <>
               <FooterItem
                 id="escalamiento-jira"
+                activeComponent={activeComponent}
                 icon={Ticket}
                 label="Escalamiento Jira"
                 onClick={() => { setActiveComponent('escalamiento-jira'); setExpandedMenu(null); }}
               />
               <FooterItem
                 id="migraciones"
+                activeComponent={activeComponent}
                 icon={Database}
                 label="Migraciones DB"
                 onClick={() => { setActiveComponent('migraciones'); setExpandedMenu(null); }}
@@ -179,6 +179,7 @@ export default function Sidebar({ onConfirmClear, navItems }) {
           )}
           <FooterItem
             id="informacion"
+            activeComponent={activeComponent}
             icon={Info}
             label="Información"
             onClick={() => { setActiveComponent('informacion'); setExpandedMenu(null); }}

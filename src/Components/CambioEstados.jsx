@@ -9,6 +9,7 @@ import { useCatalogos } from "../hooks/useCatalogos";
 import IncAutocomplete from "./ui/IncAutocomplete";
 import { ALLIANCE_IDS } from "../utils/constants";
 import { useAppStore } from "../store/useAppStore";
+import { useFormEscapeClear } from "../hooks/useFormEscapeClear";
 
 // ─── Constantes ──────────────────────────────────────────────────────────────
 
@@ -40,7 +41,10 @@ function CustomDropdown({ value, options, onChange, disabled, placeholder }) {
 
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (e.key === "Escape" && open) setOpen(false);
+      if (e.key === "Escape" && open) {
+        e.preventDefault();
+        setOpen(false);
+      }
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
@@ -219,7 +223,7 @@ function CambiosEstadoBemo() {
     if (user && String(user.incremental_user_code) === input) {
       setSingleStudentId(user._id?.$oid || user._id);
     }
-  }, [singleStudentId, singleAlliance, setSingleStudentId]);
+  }, [singleStudentId, singleAlliance, findUser, setSingleStudentId]);
 
   const handleMultiStudentBlur = useCallback(async () => {
     if (!studentIdsText.trim() || !selectedAlianza) return;
@@ -254,7 +258,7 @@ function CambiosEstadoBemo() {
     } catch (err) {
       console.error("Error resolving INC in multi mode:", err);
     }
-  }, [studentIdsText, selectedAlianza, setStudentIdsText]);
+  }, [studentIdsText, selectedAlianza, findUsersByIncList, setStudentIdsText]);
 
   const handleClear = useCallback(() => {
     if (mode === "varios") {
@@ -266,11 +270,7 @@ function CambiosEstadoBemo() {
     setGeneratedCommands([]);
   }, [mode, setStudentIdsText, setProgramIdsText, setSelectedAlianza, setSelectedState, setSingleStudentId, setSingleProgramId, setSingleState]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => { if (e.key === "Escape") handleClear(); };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleClear]);
+  useFormEscapeClear(handleClear);
 
   // Auto-generate commands
   useEffect(() => {

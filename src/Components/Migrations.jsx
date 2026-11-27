@@ -2,6 +2,7 @@ import React, { useState, useRef } from "react";
 import { Database, Upload, Play, AlertCircle, CheckCircle2, Loader2, FileJson, Copy, ChevronDown, ChevronUp, Users, GitBranch, Layers, Link2, Tag, BookOpen } from "lucide-react";
 import { toast } from "react-toastify";
 import { supabase } from "../services/supabaseClient";
+import { copyTextToClipboard } from "../services/ticketExportService";
 
 const MIGRATION_TYPES = [
   { id: "users",        label: "Usuarios",         table: "users",         icon: Users,    desc: "Perfiles, correos y programas" },
@@ -24,7 +25,7 @@ export default function Migrations() {
     const selectedFile = e.target.files?.[0];
     if (selectedFile) {
       if (selectedFile.type !== "application/json" && !selectedFile.name.endsWith(".json")) {
-        toast.error("Por favor, selecciona un archivo JSON vÃ¡lido.");
+        toast.error("Por favor, selecciona un archivo JSON válido.");
         setFile(null);
         e.target.value = "";
         return;
@@ -57,7 +58,7 @@ export default function Migrations() {
     const validData = transformed.filter(u => u.mongo_id && u.incremental_user_code != null);
 
     if (validData.length === 0) {
-      throw new Error("No se encontraron usuarios vÃ¡lidos (falta mongo_id o incremental_user_code).");
+      throw new Error("No se encontraron usuarios válidos (falta mongo_id o incremental_user_code).");
     }
 
     setProgress({ current: 0, total: validData.length, status: "Upserting usuarios..." });
@@ -88,7 +89,7 @@ export default function Migrations() {
     const validData = transformed.filter(s => s.mongo_id);
 
     if (validData.length === 0) {
-      throw new Error("No se encontraron estructuras vÃ¡lidas (falta mongo_id).");
+      throw new Error("No se encontraron estructuras válidas (falta mongo_id).");
     }
 
     // Pass 1
@@ -120,7 +121,7 @@ export default function Migrations() {
     const validData = transformed.filter(s => s.mongo_id);
 
     if (validData.length === 0) {
-      throw new Error("No se encontraron niveles de pensum vÃ¡lidos (falta mongo_id).");
+      throw new Error("No se encontraron niveles de pensum válidos (falta mongo_id).");
     }
 
     setProgress({ current: 0, total: validData.length, status: "Upserting niveles de pensum..." });
@@ -140,7 +141,7 @@ export default function Migrations() {
     const validData = transformed.filter(a => a.mongo_id);
 
     if (validData.length === 0) {
-      throw new Error("No se encontraron alianzas vÃ¡lidas (falta mongo_id).");
+      throw new Error("No se encontraron alianzas válidas (falta mongo_id).");
     }
 
     setProgress({ current: 0, total: validData.length, status: "Upserting alianzas..." });
@@ -161,7 +162,7 @@ export default function Migrations() {
     const validData = transformed.filter(a => a.mongo_id);
 
     if (validData.length === 0) {
-      throw new Error("No se encontraron estados vÃ¡lidos (falta mongo_id).");
+      throw new Error("No se encontraron estados válidos (falta mongo_id).");
     }
 
     setProgress({ current: 0, total: validData.length, status: "Upserting estados..." });
@@ -182,7 +183,7 @@ export default function Migrations() {
     const validData = transformed.filter(a => a.mongo_id);
 
     if (validData.length === 0) {
-      throw new Error("No se encontraron programas vÃ¡lidos (falta mongo_id).");
+      throw new Error("No se encontraron programas válidos (falta mongo_id).");
     }
 
     setProgress({ current: 0, total: validData.length, status: "Upserting programas..." });
@@ -209,7 +210,7 @@ export default function Migrations() {
 
       setProgress({ current: 0, total: jsonData.length, status: "Validando y transformando datos..." });
 
-      // ValidaciÃ³n ultra-estricta escaneando hasta 50 documentos para detectar el esquema real
+      // Validación ultra-estricta escaneando hasta 50 documentos para detectar el esquema real
       const sampleSize = Math.min(jsonData.length, 50);
       const sampleDocs = jsonData.slice(0, sampleSize);
 
@@ -219,68 +220,68 @@ export default function Migrations() {
 
       if (selectedType === "users") {
         if (!hasUserFields) {
-          throw new Error("âŒ Rechazado: El archivo NO corresponde a Usuarios (faltan campos clave como 'profile' o 'incremental_user_code').");
+          throw new Error("❌ Rechazado: El archivo NO corresponde a Usuarios (faltan campos clave como 'profile' o 'incremental_user_code').");
         }
         await migrateUsers(jsonData);
       } else if (selectedType === "structures") {
         if (hasUserFields) {
-          throw new Error("âŒ Rechazado: Intentas subir un archivo de Usuarios en la secciÃ³n de Estructuras.");
+          throw new Error("❌ Rechazado: Intentas subir un archivo de Usuarios en la sección de Estructuras.");
         }
         if (!hasStructureFields) {
-          throw new Error("âŒ Rechazado: El archivo NO corresponde a Estructuras (faltan campos clave como 'config' o 'parent'). Parece ser de Niveles de Pensum.");
+          throw new Error("❌ Rechazado: El archivo NO corresponde a Estructuras (faltan campos clave como 'config' o 'parent'). Parece ser de Niveles de Pensum.");
         }
         await migrateStructures(jsonData);
       } else if (selectedType === "pensum_levels") {
         if (hasUserFields) {
-          throw new Error("âŒ Rechazado: Intentas subir un archivo de Usuarios en la secciÃ³n de Niveles de Pensum.");
+          throw new Error("❌ Rechazado: Intentas subir un archivo de Usuarios en la sección de Niveles de Pensum.");
         }
         if (hasStructureFields) {
-          throw new Error("âŒ Rechazado: Intentas subir un archivo de Estructuras en la secciÃ³n de Niveles de Pensum.");
+          throw new Error("❌ Rechazado: Intentas subir un archivo de Estructuras en la sección de Niveles de Pensum.");
         }
         if (!hasName) {
-          throw new Error("âŒ Rechazado: El archivo no tiene el formato vÃ¡lido para Niveles de Pensum (falta el campo 'name').");
+          throw new Error("❌ Rechazado: El archivo no tiene el formato válido para Niveles de Pensum (falta el campo 'name').");
         }
         await migratePensumLevels(jsonData);
       } else if (selectedType === "alliances") {
         if (hasUserFields) {
-          throw new Error("âŒ Rechazado: Intentas subir un archivo de Usuarios en la secciÃ³n de Alianzas.");
+          throw new Error("❌ Rechazado: Intentas subir un archivo de Usuarios en la sección de Alianzas.");
         }
         if (hasStructureFields) {
-          throw new Error("âŒ Rechazado: Intentas subir un archivo de Estructuras en la secciÃ³n de Alianzas.");
+          throw new Error("❌ Rechazado: Intentas subir un archivo de Estructuras en la sección de Alianzas.");
         }
         if (!hasName) {
-          throw new Error("âŒ Rechazado: El archivo no tiene el formato vÃ¡lido para Alianzas (falta el campo 'name').");
+          throw new Error("❌ Rechazado: El archivo no tiene el formato válido para Alianzas (falta el campo 'name').");
         }
         await migrateAlliances(jsonData);
       } else if (selectedType === "estados") {
         if (hasUserFields) {
-          throw new Error("âŒ Rechazado: Intentas subir un archivo de Usuarios en la secciÃ³n de Estados.");
+          throw new Error("❌ Rechazado: Intentas subir un archivo de Usuarios en la sección de Estados.");
         }
         if (hasStructureFields) {
-          throw new Error("âŒ Rechazado: Intentas subir un archivo de Estructuras en la secciÃ³n de Estados.");
+          throw new Error("❌ Rechazado: Intentas subir un archivo de Estructuras en la sección de Estados.");
         }
         if (!hasName) {
-          throw new Error("âŒ Rechazado: El archivo no tiene el formato vÃ¡lido para Estados (falta el campo 'name').");
+          throw new Error("❌ Rechazado: El archivo no tiene el formato válido para Estados (falta el campo 'name').");
         }
         await migrateEstados(jsonData);
       } else if (selectedType === "programas") {
         if (hasUserFields) {
-          throw new Error("âŒ Rechazado: Intentas subir un archivo de Usuarios en la secciÃ³n de Programas.");
+          throw new Error("❌ Rechazado: Intentas subir un archivo de Usuarios en la sección de Programas.");
         }
         if (hasStructureFields) {
-          throw new Error("âŒ Rechazado: Intentas subir un archivo de Estructuras en la secciÃ³n de Programas.");
+          throw new Error("❌ Rechazado: Intentas subir un archivo de Estructuras en la sección de Programas.");
         }
         if (!hasName) {
-          throw new Error("âŒ Rechazado: El archivo no tiene el formato vÃ¡lido para Programas (falta el campo 'name').");
+          throw new Error("❌ Rechazado: El archivo no tiene el formato válido para Programas (falta el campo 'name').");
         }
         await migrateProgramas(jsonData);
       }
 
-      toast.success("Â¡MigraciÃ³n completada con Ã©xito!");
+      toast.success("¡Migración completada con éxito!");
       setProgress({ current: 100, total: 100, status: "Completado" });
     } catch (err) {
       console.error(err);
-      toast.error(`Error en la migraciÃ³n: ${err.message}`);
+      toast.error(`Error en la migración: ${err.message}`);
       setProgress({ current: 0, total: 0, status: "Error" });
     } finally {
       setIsProcessing(false);
@@ -335,7 +336,7 @@ export default function Migrations() {
         margin: '0 auto',
       }}
     >
-      {/* â”€â”€ Header â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+      {/* ── Header ────────────────────────────────────────────────── */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '28px' }}>
         <div style={{
           width: '46px', height: '46px', borderRadius: '14px', flexShrink: 0,
@@ -355,7 +356,7 @@ export default function Migrations() {
         </div>
       </div>
 
-      {/* â”€â”€ Main card â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+      {/* ── Main card ─────────────────────────────────────────────── */}
       <div style={{
         background: 'var(--glass-bg)',
         backdropFilter: 'blur(16px)',
@@ -368,7 +369,7 @@ export default function Migrations() {
         gap: '24px',
       }}>
 
-        {/* â”€â”€ 1. Tipo de migraciÃ³n â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── 1. Tipo de migración ─────────────────────────────── */}
         <div>
           <p style={{
             margin: '0 0 14px',
@@ -377,7 +378,7 @@ export default function Migrations() {
             color: 'rgba(255,255,255,0.35)',
             fontFamily: "'Space Grotesk', sans-serif",
           }}>
-            1 Â· Selecciona quÃ© vas a migrar
+            1 · Selecciona qué vas a migrar
           </p>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
             {MIGRATION_TYPES.map(type => {
@@ -452,10 +453,10 @@ export default function Migrations() {
           </div>
         </div>
 
-        {/* â”€â”€ Divider â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── Divider ──────────────────────────────────────────── */}
         <div style={{ height: '1px', background: 'linear-gradient(90deg, transparent, rgba(255,255,255,0.07), transparent)' }} />
 
-        {/* â”€â”€ 2. Archivo JSON â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── 2. Archivo JSON ──────────────────────────────────── */}
         <div>
           <p style={{
             margin: '0 0 14px',
@@ -464,7 +465,7 @@ export default function Migrations() {
             color: 'rgba(255,255,255,0.35)',
             fontFamily: "'Space Grotesk', sans-serif",
           }}>
-            2 Â· Selecciona el archivo JSON
+            2 · Selecciona el archivo JSON
           </p>
           <div
             onClick={() => !isProcessing && fileInputRef.current?.click()}
@@ -497,7 +498,7 @@ export default function Migrations() {
                 </div>
                 <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--on-surface)' }}>{file.name}</span>
                 <span style={{ fontSize: '12px', color: 'var(--on-surface-variant)', fontFamily: "'Space Grotesk', sans-serif" }}>
-                  {(file.size / 1024 / 1024).toFixed(2)} MB â€” clic para cambiar
+                  {(file.size / 1024 / 1024).toFixed(2)} MB — clic para cambiar
                 </span>
               </div>
             ) : (
@@ -520,7 +521,7 @@ export default function Migrations() {
           </div>
         </div>
 
-        {/* â”€â”€ Query helper â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── Query helper ─────────────────────────────────────── */}
         {getMongoQuery() && (
           <div style={{
             borderRadius: '12px',
@@ -568,7 +569,11 @@ export default function Migrations() {
                         {value}
                       </pre>
                       <button
-                        onClick={() => { navigator.clipboard.writeText(value); toast.success(`${label} copiado`); }}
+                        onClick={async () => {
+                          const ok = await copyTextToClipboard(value);
+                          if (ok) toast.success(`${label} copiado`);
+                          else toast.error(`No se pudo copiar ${label}`);
+                        }}
                         title={`Copiar ${label}`}
                         style={{
                           position: 'absolute', top: '8px', right: '8px',
@@ -590,7 +595,7 @@ export default function Migrations() {
           </div>
         )}
 
-        {/* â”€â”€ Progress bar â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── Progress bar ─────────────────────────────────────── */}
         {(isProcessing || progress.status) && (
           <div style={{
             background: 'rgba(255,255,255,0.03)',
@@ -603,7 +608,7 @@ export default function Migrations() {
                 {progress.status}
               </span>
               <span style={{ fontSize: '13px', fontFamily: "'Space Grotesk', monospace", color: 'var(--primary)' }}>
-                {progress.current} / {progress.total || 'â€”'}
+                {progress.current} / {progress.total || '—'}
               </span>
             </div>
             <div style={{ width: '100%', height: '5px', background: 'rgba(255,255,255,0.06)', borderRadius: '100px', overflow: 'hidden' }}>
@@ -619,7 +624,7 @@ export default function Migrations() {
           </div>
         )}
 
-        {/* â”€â”€ CTA button â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+        {/* ── CTA button ───────────────────────────────────────── */}
         <button
           onClick={handleMigrate}
           disabled={!file || isProcessing}
@@ -640,7 +645,7 @@ export default function Migrations() {
           }}
         >
           {isProcessing ? <Loader2 className="lucide-spin" size={19} /> : <Play size={19} />}
-          {isProcessing ? 'Procesando...' : 'Ejecutar MigraciÃ³n'}
+          {isProcessing ? 'Procesando...' : 'Ejecutar Migración'}
         </button>
 
       </div>

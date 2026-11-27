@@ -46,7 +46,10 @@ export default function AccionesRapidas({
       return;
     }
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') setStatusMenuOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setStatusMenuOpen(false);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);

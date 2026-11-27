@@ -40,7 +40,7 @@ export default function IncAutocomplete({
   const [searching, setSearching] = useState(false);
   const containerRef = useRef(null);
   const debounceRef = useRef(null);
-  const abortRef = useRef(null);
+  const requestIdRef = useRef(0);
   const isFirstMount = useRef(true);
   const prevValRef = useRef(value);
 
@@ -76,6 +76,8 @@ export default function IncAutocomplete({
     setSuggestions([]);
 
     if (!val || val.length < MIN_CHARS) {
+      requestIdRef.current += 1;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
       setSearching(false);
       if (autoSelectExact) {
         onSelect?.(null);
@@ -84,17 +86,24 @@ export default function IncAutocomplete({
     }
 
     const incNum = Number(val);
-    if (isNaN(incNum)) return;
+    if (isNaN(incNum)) {
+      requestIdRef.current += 1;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      setSearching(false);
+      return;
+    }
 
     // Cancel previous debounce timer
     if (debounceRef.current) clearTimeout(debounceRef.current);
 
     debounceRef.current = setTimeout(async () => {
+      const requestId = ++requestIdRef.current;
       setSearching(true);
       try {
         // Solo auto-seleccionar si autoSelectExact está habilitado
         if (autoSelectExact) {
           const exact = await findUser(val, alianzaId);
+          if (requestId !== requestIdRef.current) return;
           if (exact) {
             onSelect?.(exact);
             setSuggestions([]);
@@ -105,6 +114,7 @@ export default function IncAutocomplete({
 
         // Partial prefix search
         const partial = await searchByIncPrefix(val, alianzaId, 6);
+        if (requestId !== requestIdRef.current) return;
         setSuggestions(partial);
         setShowSuggestions(true);
 
@@ -115,19 +125,26 @@ export default function IncAutocomplete({
           }
         }
       } catch (err) {
+        if (requestId !== requestIdRef.current) return;
         console.error("IncAutocomplete search error:", err);
       } finally {
-        setSearching(false);
+        if (requestId === requestIdRef.current) {
+          setSearching(false);
+        }
       }
     }, debounceMs);
 
     return () => {
+      requestIdRef.current += 1;
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, alianzaId, autoSelectExact, debounceMs]);
 
   const selectSuggestion = useCallback((user) => {
+    requestIdRef.current += 1;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    setSearching(false);
     onChange(String(user.incremental_user_code));
     onSelect?.(user);
     setSuggestions([]);

@@ -32,11 +32,15 @@ export const useAppStore = create((set) => ({
       currentUserId = session.user.id;
       inFlightRolePromise = (async () => {
         try {
-          const { data } = await supabase
+          const { data, error } = await supabase
             .from('user_roles')
             .select('role')
             .eq('user_id', session.user.id)
             .single();
+
+          if (error) {
+            console.error('Error fetching user role:', error.message || error);
+          }
 
           const role = data?.role || 'user';
           set({ userRole: role });
@@ -64,6 +68,8 @@ export const useAppStore = create((set) => ({
 
       if (event === 'PASSWORD_RECOVERY') {
         set({ isPasswordRecovery: true });
+      } else if (event === 'SIGNED_OUT') {
+        set({ isPasswordRecovery: false });
       }
     });
 
